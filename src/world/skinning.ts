@@ -1,4 +1,13 @@
-import { Box3, BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Mesh } from 'three';
+import {
+  Box3,
+  BufferAttribute,
+  BufferGeometry,
+  Matrix4,
+  SkinnedMesh,
+  Vector3,
+  type Mesh,
+  type Ray,
+} from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { HitPointInfo } from 'three-mesh-bvh';
 
@@ -172,6 +181,12 @@ export class BodySurface {
       y = Math.max(this.low.y - p.y, 0, p.y - this.high.y),
       z = Math.max(this.low.z - p.z, 0, p.z - this.high.z);
     return Math.hypot(x, y, z);
+  }
+  /** Whether a line passes close to the body. */
+  crosses(ray: Ray) {
+    box.min.copy(this.low);
+    box.max.copy(this.high);
+    return ray.intersectsBox(box.expandByScalar(0.1));
   }
   nearest(p: Vector3, limit: number) {
     return this.bvh.closestPointToPoint(p, this.found, 0, limit);

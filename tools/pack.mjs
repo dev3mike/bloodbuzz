@@ -1,4 +1,4 @@
-// Packs the Blender output in art/build into public/assets.
+// Packs the Blender output in art/build into src/assets, in full size and in a smaller size for phones.
 import { NodeIO, PropertyType } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, meshopt, prune, textureCompress, weld } from '@gltf-transform/functions';
@@ -8,16 +8,37 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const B = 'art/build',
-  OUT = 'public/assets',
-  PH = 'art/vendor/polyhaven';
-await fs.mkdir(OUT + '/tex', { recursive: true });
+  OUT = 'src/assets',
+  PH = 'art/vendor/polyhaven',
+  SETS = [
+    { dir: 'full', scale: 1, quality: 0, bits: { position: 16, normal: 12, uv: 16 } },
+    { dir: 'small', scale: 0.5, quality: -8, bits: { position: 14, normal: 8, uv: 13 } },
+  ];
+for (const { dir } of SETS) await fs.mkdir(`${OUT}/${dir}/tex`, { recursive: true });
 await MeshoptEncoder.ready;
 const io = new NodeIO()
   .registerExtensions(ALL_EXTENSIONS)
   .registerDependencies({ 'meshopt.encoder': MeshoptEncoder, 'meshopt.decoder': MeshoptDecoder });
-const kb = async f => `${path.basename(f)} ${Math.round((await fs.stat(f)).size / 1024)} KB`;
+const kb = async f => `${path.relative(OUT, f)} ${Math.round((await fs.stat(f)).size / 1024)} KB`;
+/** Writes one image in every set. */
+async function webp(name, input, options, width, small = 0.5, height = width) {
+  const lines = [];
+  for (const { dir, scale, quality } of SETS) {
+    const file = `${OUT}/${dir}/${name}.webp`,
+      k = scale < 1 ? small : 1;
+    await sharp(input, { raw: { width, height, channels: 3 } })
+      .resize(width * k, height * k)
+      .webp({ ...options, quality: options.quality + quality })
+      .toFile(file);
+    lines.push(await kb(file));
+  }
+  return lines.join(', ');
+}
 
 async function model(src, name) {
+  return (await Promise.all(SETS.map(set => modelIn(src, name, set)))).join(', ');
+}
+async function modelIn(src, name, { dir, scale, quality, bits }) {
   const doc = await io.read(src),
     root = doc.getRoot();
   if (name === 'dog')
@@ -29,6 +50,26 @@ async function model(src, name) {
         info.setTexCoord(0);
         for (const k of [1, 2, 3, 4]) p.setAttribute('TEXCOORD_' + k, null);
       }
+  if (scale < 1)
+    for (const t of root.listTextures()) {
+      const [w, h] = t.getSize();
+      if (w <= 64) continue;
+      t.setImage(
+        await sharp(t.getImage())
+          .resize(w * scale, h * scale)
+          .png()
+          .toBuffer(),
+      ).setMimeType('image/png');
+    }
+  // Tiling coordinates cannot be quantised. Rounded ones compress much better.
+  const seen = new Set();
+  for (const m of root.listMeshes())
+    for (const p of m.listPrimitives()) {
+      const uv = p.getAttribute('TEXCOORD_0');
+      if (!uv || seen.has(uv)) continue;
+      seen.add(uv);
+      uv.setArray(uv.getArray().map(v => Math.round(v * 4096) / 4096));
+    }
   // Fine quantisation, since the camera gets within a centimetre.
   await doc.transform(
     prune({
@@ -38,19 +79,19 @@ async function model(src, name) {
     }),
     dedup({ propertyTypes: [PropertyType.TEXTURE, PropertyType.ACCESSOR] }),
     ...(root.listTextures().length
-      ? [textureCompress({ encoder: sharp, targetFormat: 'webp', quality: 86, effort: 5 })]
+      ? [textureCompress({ encoder: sharp, targetFormat: 'webp', quality: 86 + quality, effort: 5 })]
       : []),
     meshopt({
       encoder: MeshoptEncoder,
       level: 'medium',
-      quantizePosition: 16,
-      quantizeNormal: 12,
-      quantizeTexcoord: 16,
+      quantizePosition: bits.position,
+      quantizeNormal: bits.normal,
+      quantizeTexcoord: bits.uv,
       quantizeColor: 8,
       quantizeWeight: 8,
     }),
   );
-  const out = `${OUT}/${name}.glb`;
+  const out = `${OUT}/${dir}/${name}.glb`;
   await io.write(out, doc);
   return kb(out);
 }
@@ -75,11 +116,10 @@ async function surface(name, src, size, contrast = 1) {
     b[i * 3 + 1] = n[i * 3 + 1];
     b[i * 3 + 2] = r[i * 3];
   }
-  const raw = { raw: { width: size, height: size, channels: 3 } };
-  await sharp(a, raw).webp({ quality: 76 }).toFile(`${OUT}/tex/${name}_c.webp`);
+  const lines = [await webp(`tex/${name}_c`, a, { quality: 76 }, size)];
   if (name !== 'denim')
-    await sharp(b, raw).webp({ quality: 82, smartSubsample: true }).toFile(`${OUT}/tex/${name}_n.webp`);
-  return name;
+    lines.push(await webp(`tex/${name}_n`, b, { quality: 82, smartSubsample: true }, size));
+  return lines.join(', ');
 }
 
 const half = h => {
@@ -126,10 +166,8 @@ async function lightmap(name) {
       x = m > 0 ? Math.min(f[i], v[6] * 1.05) * 0.5 + 0.5 * Math.min(Math.max(f[i], v[2]), v[5]) : f[i];
     o[i] = Math.round(255 * Math.min(1, Math.sqrt(Math.max(0, x) / LIGHT_RANGE)));
   }
-  await sharp(o, { raw: { width: size, height: size, channels: 3 } })
-    .webp({ quality: 93, smartSubsample: true, effort: 5 })
-    .toFile(`${OUT}/light_${name}.webp`);
-  return kb(`${OUT}/light_${name}.webp`);
+  // Baked light keeps its size, because smaller texels would bleed across seams.
+  return webp(`light_${name}`, o, { quality: 93, smartSubsample: true, effort: 5 }, size, 1);
 }
 
 /** Tileable skin detail: rounded cells, fine creases and pores. */
@@ -188,10 +226,7 @@ async function pores() {
       o[i + 1] = 127.5 - (127.5 * dy) / l;
       o[i + 2] = 255 * Math.min(1, Math.max(0, h[y * N + x] * 0.8 + 0.2));
     }
-  await sharp(o, { raw: { width: N, height: N, channels: 3 } })
-    .webp({ quality: 82, smartSubsample: true })
-    .toFile(`${OUT}/tex/pores.webp`);
-  return kb(`${OUT}/tex/pores.webp`);
+  return webp('tex/pores', o, { quality: 82, smartSubsample: true }, N);
 }
 
 const only = process.argv.slice(2),
@@ -219,12 +254,12 @@ const only = process.argv.slice(2),
             ['denim', 'denmin_fabric_02', 512],
           ].map(a => surface(...a)),
         )
-      ).join(' '),
+      ).join(', '),
     pores,
-    art: async () => (
-      await sharp(`${B}/room/art.png`).webp({ quality: 86 }).toFile(`${OUT}/tex/art.webp`),
-      'art'
-    ),
+    art: async () => {
+      const { data, info } = await sharp(`${B}/room/art.png`).raw().toBuffer({ resolveWithObject: true });
+      return webp('tex/art', data, { quality: 86 }, info.width, 0.5, info.height);
+    },
   };
 for (const line of await Promise.all((only.length ? only : Object.keys(jobs)).map(k => jobs[k]())))
   console.log(line);

@@ -83,6 +83,12 @@ export abstract class SkinnedBody implements HostBody {
     if (this.id === 'cat' || s.gap(p) > range) return null;
     ray.origin.copy(p);
     ray.direction.copy(dir);
+    if (!s.crosses(ray)) return null;
+    // Distant bodies are not kept up to date, so catch up before testing them.
+    if (!this.near && this.stale <= 0) {
+      s.refit();
+      this.stale = 1;
+    }
     let hit = s.bvh.raycastFirst(ray, 2, 0, range),
       tri = hit?.faceIndex ?? -1,
       point = hit?.point;

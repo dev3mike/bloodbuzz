@@ -81,6 +81,11 @@ export class RoomWorld implements World {
     }
     return hit;
   }
+  trace(p: Vector3, dir: Vector3, limit: number) {
+    ray.origin.copy(p);
+    ray.direction.copy(dir);
+    return this.bvh.raycastFirst(ray, 2, 0, limit)?.distance ?? limit;
+  }
   /** First solid hit along a line, for occlusion tests. */
   blocked(a: Vector3, b: Vector3) {
     const d = away.copy(b).sub(a),

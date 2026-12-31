@@ -1,5 +1,18 @@
 import { Vector3 } from 'three';
-import { BITE, FLIGHT, HOSTS, LEVELS, LIVES, STRIKE, ZAPPER, ZONES } from './tuning';
+import {
+  BITE,
+  COURSE,
+  FLIGHT,
+  HOSTS,
+  LEVELS,
+  LIVES,
+  LOCK,
+  STRIKE,
+  THRILL,
+  ZAPPER,
+  ZONES,
+  type Thrill,
+} from './tuning';
 import { Flight } from './flight';
 import { HostMind, warningTime } from './host';
 import { Rng, clamp, ease, lerp, smoothstep } from './math';
@@ -28,15 +41,27 @@ interface Bite {
   gained: number;
   time: number;
   beat: number;
-  released: number;
   streak: number;
   pierced: boolean;
+  /** Steering was released since landing, so steering again takes off. */
+  rested: boolean;
+}
+/** A spot the insect flies to by itself. */
+interface Course {
+  point: Vector3;
+  hit: SkinHit | null;
+  best: number;
+  stuck: number;
+  looked: number;
 }
 
 const dir = new Vector3(),
   tmp = new Vector3(),
   pull = new Vector3(),
-  side = new Vector3();
+  side = new Vector3(),
+  up = new Vector3(),
+  ray = new Vector3(),
+  way = new Vector3();
 
 /** Game rules, without graphics or sound. Deterministic for a given seed and inputs. */
 export class Game {
@@ -54,11 +79,17 @@ export class Game {
   wings = 0;
   rhythm = 0;
   bestStreak = 0;
+  style = 0;
+  chain = 0;
+  bestChain = 0;
+  /** Seconds until the chain ends. */
+  chainLeft = 0;
   strikes = 0;
   readonly victims = new Set<HostId>();
   readonly zonesBitten = new Set<Zone>();
   target: SkinHit | null = null;
   bite: Bite | null = null;
+  course: Course | null = null;
   strike: Strike | null = null;
   events: SimEvent[] = [];
   /** Remaining slow motion, in game seconds. */
@@ -67,9 +98,13 @@ export class Game {
   private safe = 0;
   private drinkHeld = false;
   private dashHeld = false;
-  /** The button was released since the last bite, so holding it lands on the next skin in reach. */
+  /** The button was released since the last bite, so holding it flies on to the next one. */
   private ready = true;
   private nagWait = 0;
+  private scanWait = 0;
+  private skimmed = 0;
+  private skims = 0;
+  private readonly earWait = new Map<HostId, number>();
   private landFrom = new Vector3();
   private landYaw = 0;
   private landPitch = 0;
@@ -106,7 +141,8 @@ export class Game {
 
   score() {
     return Math.round(
-      this.blood * 100 +
+      this.style +
+        this.blood * 100 +
         this.wings * 150 +
         this.rhythm * 25 +
         this.victims.size * 100 +
@@ -121,6 +157,8 @@ export class Game {
     this.slow = Math.max(0, this.slow - dt);
     this.safe = Math.max(0, this.safe - dt);
     this.nagWait = Math.max(0, this.nagWait - dt);
+    if (this.phase !== 'feeding') this.chainLeft = Math.max(0, this.chainLeft - dt);
+    if (this.chainLeft === 0) this.chain = 0;
     const drinkPressed = input.drink && !this.drinkHeld;
     if (!input.drink) this.ready = true;
     const dashPressed = input.dash && !this.dashHeld;
@@ -132,7 +170,7 @@ export class Game {
         this.enter(dt, input);
         break;
       case 'flying':
-        this.fly(dt, input, dashPressed);
+        this.fly(dt, input, drinkPressed, dashPressed);
         break;
       case 'landing':
         this.land(dt, input, dashPressed);
@@ -173,15 +211,28 @@ export class Game {
 
   // Flying
 
-  private fly(dt: number, input: Input, dashPressed: boolean) {
+  private fly(dt: number, input: Input, drinkPressed: boolean, dashPressed: boolean) {
     const f = this.flight;
     f.look(dt, input, this.load);
+    if (input.tap && this.threatened) {
+      if (f.dash(input.tap)) this.onDash();
+    } else if (input.tap) this.flyTo(input.tap);
+    if (this.course && (dashPressed || this.takesOver(dt, input, this.course))) this.course = null;
     if (dashPressed) {
       if (f.intent(input, dir).lengthSq() < 0.01) f.forward(dir);
       if (f.dash(dir)) this.onDash();
     }
     this.zapForce();
-    const bump = f.move(dt, input, this.world, this.load, pull);
+    const held = input.drink && this.ready;
+    if (held && !this.course) {
+      f.forward(dir);
+      if (this.target) this.setCourse(this.target.point, this.target);
+      else if (drinkPressed && this.exitAhead(dir)) this.setCourse(this.exitPoint(way), null);
+    }
+    const along = this.course ? this.follow(dt, this.course) : null;
+    if (this.phase !== 'flying') return;
+    const steer = held && !along && input.moveZ === 0 ? { ...input, moveZ: 1 } : input;
+    const bump = f.move(dt, steer, this.world, this.load, pull, along);
     if (bump > 0.5) this.events.push({ type: 'bump', speed: bump });
     f.clearance = this.clearanceAt(f.pos);
 
@@ -189,13 +240,158 @@ export class Game {
     this.checkExit();
     if (this.phase !== 'flying') return;
 
-    f.forward(dir);
-    this.target = null;
-    for (const m of this.minds) {
-      const hit = m.body.aim(f.pos, dir, BITE.reach);
-      if (hit && (!this.target || hit.distance < this.target.distance)) this.target = hit;
+    this.dare(dt, bump > 0.5);
+    this.updateTarget();
+  }
+
+  // Daring flying
+
+  private thrill(kind: Thrill) {
+    this.chain = Math.min(this.chain + 1, THRILL.most);
+    this.bestChain = Math.max(this.bestChain, this.chain);
+    this.chainLeft = THRILL.keep;
+    const points = THRILL.points[kind] * this.chain;
+    this.style += points;
+    this.events.push({ type: 'thrill', kind, chain: this.chain, points });
+  }
+
+  /** Rewards skimming surfaces and buzzing past heads at speed. */
+  private dare(dt: number, bumped: boolean) {
+    const f = this.flight,
+      speed = f.vel.length();
+    if (f.clearance > THRILL.skimGap * 2) this.skims = 0;
+    if (bumped || speed < THRILL.skimSpeed || f.clearance > THRILL.skimGap) this.skimmed = 0;
+    else if (this.skims < THRILL.skimsPerPass && (this.skimmed += dt) >= THRILL.skimTime) {
+      this.skimmed = 0;
+      this.skims++;
+      this.thrill('skim');
     }
-    if (this.target && input.drink && this.ready && f.dashLeft === 0) this.beginLanding(this.target);
+    for (const m of this.minds) {
+      const wait = Math.max(0, (this.earWait.get(m.id) ?? 0) - dt);
+      this.earWait.set(m.id, wait);
+      if (wait > 0 || speed < THRILL.earSpeed || m.body.head(tmp).distanceTo(f.pos) > THRILL.earGap) continue;
+      this.earWait.set(m.id, THRILL.earWait);
+      this.thrill('ear');
+    }
+  }
+
+  // Aiming
+
+  /** A strike is on its way to the insect. */
+  private get threatened() {
+    const s = this.strike;
+    return !!s && !s.landed && (!s.victim || s.victim === this.bite?.mind);
+  }
+
+  private updateTarget() {
+    const f = this.flight;
+    if (this.course) {
+      this.target = this.course.hit;
+      this.scanWait = 0;
+    } else if (--this.scanWait <= 0) {
+      this.scanWait = LOCK.every;
+      this.target = this.seek(f.forward(dir), LOCK.spread);
+    }
+    const t = this.target;
+    if (!t) return;
+    this.mind(t.anchor.host).body.resolve(t.anchor, t.point, t.normal);
+    t.distance = t.point.distanceTo(f.pos);
+  }
+
+  /** Bare skin closest to a line of sight. Searches outwards in rings. */
+  private seek(to: Vector3, spread: number): SkinHit | null {
+    const from = this.flight.pos,
+      axis = way.copy(to).normalize();
+    side.set(-axis.z, 0, axis.x);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+    side.normalize();
+    up.crossVectors(side, axis);
+    for (let ring = 0; ring <= 3; ring++) {
+      let found: SkinHit | null = null;
+      for (let k = 0; k < (ring ? 8 : 1); k++) {
+        const a = ((k + ring * 0.5) * Math.PI) / 4,
+          r = (Math.tan(spread) * ring) / 3;
+        ray
+          .copy(axis)
+          .addScaledVector(side, Math.cos(a) * r)
+          .addScaledVector(up, Math.sin(a) * r)
+          .normalize();
+        for (const m of this.minds) {
+          const hit = m.body.aim(from, ray, LOCK.range);
+          if (!hit || (found && hit.distance >= found.distance)) continue;
+          tmp.copy(hit.point).sub(from);
+          if (tmp.addScaledVector(axis, -tmp.dot(axis)).length() > LOCK.width) continue;
+          tmp.copy(hit.point).sub(from).normalize();
+          if (this.world.trace(from, tmp, hit.distance) > hit.distance - 0.03) found = hit;
+        }
+      }
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // Flying to a chosen spot
+
+  private flyTo(to: Vector3) {
+    const from = this.flight.pos;
+    if (this.exitAhead(to)) return this.setCourse(this.exitPoint(way), null);
+    const hit = this.seek(to, LOCK.tapSpread);
+    if (hit) return this.setCourse(hit.point, hit);
+    const free = this.world.trace(from, to, COURSE.range) - COURSE.stopShort;
+    if (free > 0.05) this.setCourse(way.copy(from).addScaledVector(to, free), null);
+  }
+
+  private setCourse(point: Vector3, hit: SkinHit | null) {
+    this.course = { point: point.clone(), hit, best: Infinity, stuck: 0, looked: 0 };
+  }
+
+  private exitAhead(to: Vector3) {
+    const w = this.world,
+      f = this.flight,
+      facing = to.dot(w.exitNormal);
+    if (!this.canLeave || facing < 0.05) return false;
+    const d = tmp.copy(w.exit).sub(f.pos).dot(w.exitNormal) / facing;
+    return d > 0 && tmp.copy(f.pos).addScaledVector(to, d).distanceTo(w.exit) < w.exitRadius * 1.8;
+  }
+  private exitPoint(out: Vector3) {
+    return out.copy(this.world.exit).addScaledVector(this.world.exitNormal, 0.3);
+  }
+
+  /** The player steers or looks away, which ends the automatic flight. */
+  private takesOver(dt: number, input: Input, c: Course) {
+    c.looked = c.looked * (1 - ease(dt, 0.4)) + Math.hypot(input.lookX, input.lookY);
+    return (
+      Math.abs(input.moveX) > 0.5 ||
+      Math.abs(input.moveY) > 0.5 ||
+      input.moveZ < -0.3 ||
+      c.looked > COURSE.breakLook
+    );
+  }
+
+  /** Direction to fly in, or null on arrival. */
+  private follow(dt: number, c: Course) {
+    const f = this.flight;
+    if (c.hit) {
+      this.mind(c.hit.anchor.host).body.resolve(c.hit.anchor, c.hit.point, c.hit.normal);
+      c.point.copy(c.hit.point);
+    }
+    const far = way.copy(c.point).sub(f.pos).length();
+    if (c.hit && far < BITE.reach && f.dashLeft === 0) {
+      this.beginLanding(c.hit);
+      return null;
+    }
+    if (far < c.best - 0.01) {
+      c.best = far;
+      c.stuck = 0;
+    } else c.stuck += dt;
+    if (far < 0.05 || c.stuck > COURSE.stuckTime) {
+      this.course = null;
+      return null;
+    }
+    way.divideScalar(far);
+    f.turnTo(way, dt, COURSE.turnTime);
+    // Brake for a soft arrival. The way out is taken at full speed.
+    return way.multiplyScalar(clamp(far / COURSE.brake, 0.3, 1));
   }
 
   private clearanceAt(p: Vector3) {
@@ -236,15 +432,16 @@ export class Game {
   private beginLanding(hit: SkinHit) {
     const f = this.flight;
     this.ready = false;
+    this.course = null;
     this.bite = {
       hit,
       mind: this.mind(hit.anchor.host),
       gained: 0,
       time: 0,
       beat: 0,
-      released: 0,
       streak: 0,
       pierced: false,
+      rested: false,
     };
     this.landFrom.copy(f.pos);
     this.landYaw = f.yaw;
@@ -283,13 +480,19 @@ export class Game {
     f.face(lerp(this.landYaw, this.perchYaw, k), lerp(this.landPitch, this.perchPitch, k));
     f.clearance = lerp(f.clearance, 0, k);
     f.dashWait = Math.max(0, f.dashWait - dt);
-    if (dashPressed) return this.leave(input, true);
-    if (!input.drink && t < 0.6) return this.leave(input, false);
+    if (dashPressed || (input.tap && this.threatened)) return this.leave(input, true);
+    if (this.takesOff(b, input)) return this.leave(input, false);
     if (t >= 1) {
       this.go('feeding');
       f.vel.set(0, 0, 0);
       this.events.push({ type: 'landed', host: b.mind.id, zone: b.hit.zone });
     }
+  }
+
+  private takesOff(b: Bite, input: Input) {
+    const steer = Math.hypot(input.moveX, input.moveY, input.moveZ);
+    if (steer < 0.2) b.rested = true;
+    return b.rested && steer > 0.5;
   }
 
   private feed(dt: number, input: Input, drinkPressed: boolean, dashPressed: boolean) {
@@ -299,7 +502,8 @@ export class Game {
     f.pos.copy(this.track(b));
     f.dashWait = Math.max(0, f.dashWait - dt);
     b.time += dt;
-    if (dashPressed) return this.leave(input, true);
+    if (dashPressed || (input.tap && this.threatened)) return this.leave(input, true);
+    if (this.takesOff(b, input)) return this.leave(input, false);
 
     if (!b.pierced && b.time >= BITE.pierceTime) {
       b.pierced = true;
@@ -309,17 +513,11 @@ export class Game {
     if (b.pierced) b.beat += dt;
     if (Math.floor(b.beat / BITE.beat) > beatBefore) this.events.push({ type: 'pulse', host: b.mind.id });
 
-    if (input.drink) {
-      if (drinkPressed && b.pierced && b.time > 0.1) this.regrip(b);
-      b.released = 0;
-      if (b.pierced) {
-        const gain = Math.min(BITE.rate * zone.rate * dt, BITE.capacity - this.blood);
-        this.gain(gain);
-        b.gained += gain;
-      }
-    } else {
-      b.released += dt;
-      if (b.released > BITE.regrip) return this.leave(input, false);
+    if (b.pierced) {
+      if (drinkPressed || input.tap) this.sip(b);
+      const gain = Math.min(BITE.rate * zone.rate * dt, BITE.capacity - this.blood);
+      this.gain(gain);
+      b.gained += gain;
     }
 
     // The first bite is safe for a while, so the player can learn.
@@ -335,7 +533,8 @@ export class Game {
     }
   }
 
-  private regrip(b: Bite) {
+  /** Rewards a press on the heartbeat. */
+  private sip(b: Bite) {
     const off = b.beat % BITE.beat,
       gap = Math.min(off, BITE.beat - off);
     if (gap <= BITE.beatWindow) {
@@ -347,6 +546,7 @@ export class Game {
       b.gained += bonus;
       b.mind.suspicion = Math.max(0, b.mind.suspicion - 0.05);
       this.events.push({ type: 'rhythm', streak: b.streak, bonus });
+      this.thrill('sip');
     } else {
       b.streak = 0;
       b.mind.alarm(0.06);
@@ -398,6 +598,7 @@ export class Game {
       else this.victims.add('dog');
       this.zonesBitten.add(b.hit.zone);
       this.events.push({ type: 'takeoff', host: b.mind.id, zone: b.hit.zone, gained: b.gained, first });
+      this.thrill('bite');
     }
     this.bite = null;
     this.target = null;
@@ -525,6 +726,7 @@ export class Game {
       this.slow = 0.16;
       this.gain(bonus);
       this.events.push({ type: 'wing', bonus });
+      this.thrill('wing');
     }
   }
 
@@ -532,6 +734,8 @@ export class Game {
 
   private die(cause: 'swat' | 'zap' | 'cat') {
     this.lives--;
+    this.chain = this.chainLeft = 0;
+    this.course = null;
     this.bite = null;
     this.target = null;
     this.zapPull = 0;

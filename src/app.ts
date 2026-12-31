@@ -18,6 +18,8 @@ const STEP = 1 / 60,
   b = new Vector3(),
   c = new Vector3(),
   m = new Matrix4(),
+  /** Rising notes for a growing chain, in semitones. */
+  SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19],
   q = new Quaternion();
 const LINES: Record<
   'wake' | 'bitten' | 'hear' | 'search' | 'miss' | 'calm',
@@ -112,20 +114,31 @@ export class App {
   private settleFrames = 0;
 
   constructor() {
-    this.ui = new UI(this.settings, {
-      play: () => this.play(),
-      resume: () => this.resume(),
-      restart: () => this.play(),
-      quit: () => this.toStart(),
-      pause: () => this.pause(),
-      settings: () => this.apply(),
-    });
+    this.ui = new UI(
+      this.settings,
+      {
+        play: () => this.play(),
+        resume: () => this.resume(),
+        restart: () => this.play(),
+        quit: () => this.toStart(),
+        pause: () => this.pause(),
+        settings: () => this.apply(),
+      },
+      this.controls.device,
+    );
+    this.controls.toWorld = (x, y) => {
+      const k = this.stage.camera;
+      return new Vector3((x / innerWidth) * 2 - 1, 1 - (y / innerHeight) * 2, 0.5)
+        .unproject(k)
+        .sub(k.position)
+        .normalize();
+    };
     this.controls.onPause = () => this.pause();
     this.controls.onDevice = d => {
       this.ui.device = d;
       document.body.dataset.device = d;
     };
-    document.body.dataset.device = this.ui.device = this.controls.device;
+    document.body.dataset.device = this.controls.device;
     addEventListener('resize', () => this.stage.resize());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -142,7 +155,7 @@ export class App {
   }
 
   async start() {
-    await this.room.load(p => this.ui.progress(p));
+    await this.room.load(this.controls.device === 'touch', p => this.ui.progress(p));
     this.insect.environment = this.room.environment;
     this.newGame();
     const want =
@@ -156,8 +169,10 @@ export class App {
     // Render every material once up front, so no shader compiles during play.
     B.uVein.value = 0.05;
     B.uGlass.value = 1;
-    await this.stage.renderer.compileAsync(this.stage.scene, this.stage.camera);
-    await this.stage.renderer.compileAsync(this.insect.scene, this.insect.camera);
+    await Promise.all([
+      this.stage.compile(this.stage.scene, this.stage.camera),
+      this.stage.compile(this.insect.scene, this.insect.camera),
+    ]);
     this.toStart();
     for (let i = 0; i < 4; i++) {
       this.stage.look.dash = i % 2;
@@ -301,7 +316,7 @@ export class App {
       this.from.copy(f.pos);
       this.fromYaw = f.yaw;
       this.fromPitch = f.pitch;
-      if (this.mode === 'play') g.step(STEP, first ? input : { ...input, lookX: 0, lookY: 0 });
+      if (this.mode === 'play') g.step(STEP, first ? input : { ...input, lookX: 0, lookY: 0, tap: null });
       else for (const h of g.minds) h.body.update(STEP, h.pose);
       first = false;
       for (const e of g.events) this.on(e);
@@ -366,7 +381,7 @@ export class App {
     // Banking, wing tremor and idle drift.
     this.roll = lerp(
       this.roll,
-      clamp(f.yawRate * 0.085, -0.34, 0.34) + (this.lastInput ? -this.lastInput.moveX * 0.07 : 0),
+      clamp(f.yawRate * 0.11, -0.45, 0.45) + (this.lastInput ? -this.lastInput.moveX * 0.12 : 0),
       ease(dt, 0.14),
     );
     const wob = air * calm;
@@ -418,7 +433,10 @@ export class App {
     k.position.copy(this.eye);
     this.fov = lerp(
       this.fov,
-      78 + 9 * smoothstep(1.2, 4, speed) * calm - 8 * this.stand - (g.slow > 0 ? 8 : 0),
+      78 +
+        (7 * f.rush * air + 9 * smoothstep(2.6, 4.6, speed)) * calm -
+        8 * this.stand -
+        (g.slow > 0 ? 8 : 0),
       ease(dt, 0.12),
     );
     k.fov = this.fov;
@@ -464,7 +482,7 @@ export class App {
       look = this.stage.look,
       feeding = g.phase === 'feeding' && !!g.bite,
       bite = g.bite,
-      drinking = feeding && bite!.pierced && !!this.lastInput?.drink ? 1 : 0;
+      drinking = feeding && bite!.pierced ? 1 : 0;
     this.pulse = feeding && bite!.pierced ? g.beatPhase : Math.min(1, this.pulse + dt);
     this.flow += dt * (0.25 + 1.6 * drinking);
     this.vein =
@@ -511,7 +529,9 @@ export class App {
       near = s ? smoothstep(0, s.pose.warn, s.pose.time) : 0;
     const danger = this.mode === 'play' && s && !s.landed ? near : 0;
     look.danger = lerp(look.danger, danger, ease(dt, 0.06));
-    look.dash = this.dashFx;
+    // The blur is costly, so slower devices only get it during a dash.
+    const wind = this.stage.quality === QUALITIES[2] && !this.settings.calm ? 0.22 * g.flight.rush : 0;
+    look.dash = Math.max(this.dashFx, wind * (1 - this.stand));
     look.hurt = this.hurt;
     look.blood = this.glass;
     look.zap = g.zapPull;
@@ -574,14 +594,13 @@ export class App {
       s = this.sound;
     switch (e.type) {
       case 'entered':
-        ui.hint('Find bare skin');
         break;
       case 'landed':
         this.touchDown();
         s.land();
         this.controls.rumble(0.25, 60);
         this.freeYaw = this.freePitch = 0;
-        ui.hint(g.bites === 0 ? `Keep holding ${ui.key('drink')} to drink` : '');
+        ui.hint('');
         break;
       case 'pierced':
         s.pierce();
@@ -592,12 +611,14 @@ export class App {
         this.controls.rumble(0.22, 80);
         if (g.bites === 0 && g.bite && g.bite.time > 2.6 && !this.taughtBeat) {
           this.taughtBeat = true;
-          ui.hint(`Let go and press ${ui.key('drink')} again right on the heartbeat for more`);
+          ui.hint(`${this.touch ? 'Tap' : ui.key('drink')} on the heartbeat for more`);
         }
         break;
       case 'rhythm':
         s.tick(true);
-        ui.float(`On the beat  +${e.bonus.toFixed(2)}`, 'small');
+        break;
+      case 'thrill':
+        this.cheer(e);
         break;
       case 'offbeat':
         s.tick(false);
@@ -628,7 +649,9 @@ export class App {
         this.shake = Math.max(this.shake, 0.25);
         s.whoosh(this.game.mind(e.striker).body.striker(a).clone(), e.warn);
         if (e.striker === 'cat') s.hiss(a);
-        ui.hint(`${e.striker === 'cat' ? 'Paw' : 'Hand'} coming. ${ui.key('dash')} to dash`);
+        ui.hint(
+          `${e.striker === 'cat' ? 'Paw' : 'Hand'} coming! ${this.touch ? 'Tap' : ui.key('dash')} to dodge`,
+        );
         break;
       case 'white':
         this.controls.rumble(0.8, 120);
@@ -688,7 +711,7 @@ export class App {
         this.from.copy(g.flight.pos);
         this.fromYaw = g.flight.yaw;
         this.fromPitch = g.flight.pitch;
-        ui.hint(g.canLeave ? 'Fly home, or risk another bite' : 'Find bare skin');
+        ui.hint(g.canLeave ? 'Fly home, or risk another bite' : '');
         break;
       case 'won':
         ui.hint('');
@@ -697,11 +720,33 @@ export class App {
         break;
     }
   }
+  private get touch() {
+    return this.controls.device === 'touch';
+  }
+  private lesson() {
+    const g = this.game;
+    if (g.course?.hit) return '';
+    if (g.target) return this.touch ? 'Tap the skin to bite' : `${this.ui.key('drink')} to bite`;
+    return this.touch ? 'Tap where you want to fly' : `Hold ${this.ui.key('drink')} to fly where you look`;
+  }
+  private cheer(e: Extract<SimEvent, { type: 'thrill' }>) {
+    const words = {
+      skim: 'Close shave',
+      ear: 'Past the ear',
+      sip: 'On the beat',
+      bite: 'Fresh blood',
+      wing: 'By a wing',
+    };
+    this.ui.float(`${words[e.kind]}  +${e.points}`, 'small');
+    this.ui.cheer();
+    this.sound.chime([SCALE[e.chain - 1]], 0.05);
+    this.controls.rumble(0.3, 40);
+  }
   private words(dt: number) {
     this.quiet = Math.max(0, this.quiet - dt);
     for (const [k, v] of this.speaking) this.speaking.set(k, v - dt);
     if (this.game.phase === 'flying' && this.game.bites === 0 && !this.game.strike)
-      this.ui.hint(this.game.target ? `Hold ${this.ui.key('drink')} to land` : 'Find bare skin');
+      this.ui.hint(this.lesson());
     if (this.game.zapPull > 0.12 && this.game.phase === 'flying') this.ui.hint('Do not look at the light');
   }
 
@@ -711,7 +756,8 @@ export class App {
       k = this.stage.camera,
       w = innerWidth,
       h = innerHeight;
-    let marker: Marker | null = null;
+    let marker: Marker | null = null,
+      aim: Marker | null = null;
     const pin = (p: Vector3, label: string): Marker => {
       a.copy(p).applyMatrix4(k.matrixWorldInverse);
       const front = a.z < 0;
@@ -744,6 +790,9 @@ export class App {
         marker = pin(p.bones.lowerarm_l.getWorldPosition(b), 'Warm skin');
       }
     }
+    if (g.phase === 'flying' && g.target) aim = pin(g.target.point, '');
+    const feeding = g.phase === 'feeding' || g.phase === 'landing';
+    this.controls.friction = g.target && !g.course ? 0.55 : 1;
     let warn = null;
     const s = g.strike;
     if (s && !s.landed) {
@@ -752,6 +801,7 @@ export class App {
       a.copy(b).applyMatrix4(k.matrixWorldInverse);
       warn = { angle: Math.atan2(-a.y, a.x), time: s.pose.time, warn: s.pose.warn, white: s.pose.white };
     }
-    this.ui.update(dt, g, warn, marker);
+    this.controls.label(feeding ? 'Sip' : g.target ? 'Bite' : 'Fly', warn ? 'Dodge' : 'Dash');
+    this.ui.update(dt, g, warn, marker, aim);
   }
 }

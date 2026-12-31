@@ -36,7 +36,11 @@ import { asSkinned } from './skinning';
 import { RoomWorld, layout, v3 } from './room';
 
 const PEOPLE = ['grandpa', 'teen', 'dad', 'mom'] as const,
-  url = (p: string) => `${import.meta.env.BASE_URL}assets/${p}`;
+  FILES = import.meta.glob<string>('../assets/**/*.{glb,webp}', {
+    query: '?url',
+    import: 'default',
+    eager: true,
+  });
 
 export class LivingRoom {
   world!: RoomWorld;
@@ -60,8 +64,10 @@ export class LivingRoom {
 
   constructor(private readonly stage: Stage) {}
 
-  async load(progress: (done: number) => void) {
-    const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),
+  /** Loads and builds the scene. `small` picks the lighter files, for phones. */
+  async load(small: boolean, progress: (done: number) => void) {
+    const url = (p: string) => FILES[`../assets/${small ? 'small' : 'full'}/${p}`],
+      gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder),
       images = new TextureLoader(),
       names = ['room', ...PEOPLE, 'dog', 'cat'],
       tiles = [...roomTextures, 'art', 'pores', 'denim_c'];
@@ -111,6 +117,8 @@ export class LivingRoom {
     this.gamepad.follow();
     scene.add(this.gamepad);
     this.lights();
+    // Compiles in parallel, where the captures would compile one by one.
+    await this.stage.compile(scene, this.stage.camera);
     this.capture();
     part.teen.traverse(o => {
       const m = o instanceof Mesh && (o.material as MeshStandardMaterial).envMap;

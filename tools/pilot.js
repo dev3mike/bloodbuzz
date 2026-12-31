@@ -25,7 +25,7 @@ const out = await p.evaluate(async () => {
     over = false,
     prev = 0;
   const wrap = x => Math.atan2(Math.sin(x), Math.cos(x)),
-    none = { moveX: 0, moveY: 0, moveZ: 0, lookX: 0, lookY: 0, drink: false, dash: false };
+    none = { moveX: 0, moveY: 0, moveZ: 0, lookX: 0, lookY: 0, drink: false, dash: false, tap: null };
   const go = (f, to, slow) => {
     const d = to.clone().sub(f.pos),
       dist = d.length(),
@@ -47,7 +47,7 @@ const out = await p.evaluate(async () => {
       prev = 1;
       const go = g.strike && g.strike.pose.time > g.strike.pose.warn * 0.45;
       if (go) return { ...none, dash: true, moveZ: 1 };
-      return { ...none, drink: g.phase === 'landing' || g.time - start < 3.2 };
+      return { ...none, moveY: g.phase === 'feeding' && g.time - start > 3.2 ? 1 : 0 };
     }
     if (prev) {
       prev = 0;
@@ -74,7 +74,7 @@ const out = await p.evaluate(async () => {
       t = app.room.people.get(id).bones[bone].getWorldPosition(new V()),
       above = t.clone().add({ x: 0, y: 0.42, z: 0.32 });
     if (!over && f.pos.distanceTo(above) < 0.15) over = true;
-    if (g.target && g.target.distance < 0.2 && over) return { ...none, drink: true };
+    if (g.course || (g.target && g.target.distance < 0.3 && over)) return { ...none, drink: true };
     return go(f, over ? t : above, 0.3);
   };
   let i = 0;

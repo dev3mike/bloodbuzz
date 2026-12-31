@@ -3,19 +3,23 @@ import type { HostId, Zone } from './types';
 /** Gameplay constants, in metres, seconds and milligrams. */
 export const FLIGHT = {
   radius: 0.012,
-  speed: 1.75,
-  climb: 1.25,
-  accelTime: 0.2,
-  stopTime: 0.32,
+  speed: 1.9,
+  climb: 1.6,
+  accelTime: 0.12,
+  stopTime: 0.16,
   lookTime: 0.045,
   nearSurface: 0.03,
-  farSurface: 0.7,
-  nearFactor: 0.26,
+  farSurface: 0.45,
+  nearFactor: 0.42,
   heavySpeed: 0.22,
   heavyLook: 0.55,
   dashSpeed: 4.6,
   dashTime: 0.26,
-  dashCooldown: 1.1,
+  dashCooldown: 0.85,
+  /** Extra speed that builds up while flying on without stopping. */
+  rushSpeed: 0.45,
+  rushTime: 0.55,
+  rushFade: 0.18,
   maxPitch: 1.45,
 };
 
@@ -25,12 +29,31 @@ export const BITE = {
   pierceTime: 0.55,
   rate: 0.5,
   capacity: 9,
-  need: 3,
+  need: 4,
   beat: 1.05,
   beatWindow: 0.14,
-  regrip: 0.38,
   rhythmBonus: 0.12,
   firstBiteSafe: 6,
+};
+
+/** Aim assist: how far, how wide (radians) and how far off centre (metres) skin is picked up. */
+export const LOCK = {
+  range: 4,
+  spread: 0.13,
+  tapSpread: 0.1,
+  width: 0.22,
+  every: 6,
+};
+
+/** Flying to a chosen spot. */
+export const COURSE = {
+  range: 9,
+  stopShort: 0.3,
+  turnTime: 0.16,
+  brake: 0.7,
+  stuckTime: 0.6,
+  /** Look input, in radians, that takes back control. */
+  breakLook: 0.4,
 };
 
 export const STRIKE = {
@@ -43,13 +66,28 @@ export const STRIKE = {
   wingBonus: 0.3,
 };
 
+/** Rewards for daring flying. Each one extends a chain, which multiplies the points. */
+export const THRILL = {
+  keep: 6,
+  most: 9,
+  skimGap: 0.13,
+  skimSpeed: 1.7,
+  skimTime: 0.28,
+  skimsPerPass: 3,
+  earGap: 0.3,
+  earSpeed: 1.3,
+  earWait: 6,
+  points: { skim: 10, ear: 25, sip: 10, bite: 20, wing: 40 },
+};
+export type Thrill = keyof typeof THRILL.points;
+
 export const LIVES = 3;
 export const LEVELS = [
   { at: 0, name: 'Parched' },
   { at: 0.4, name: 'Sipping' },
   { at: 1.8, name: 'Rosy' },
-  { at: 3, name: 'Glowing' },
-  { at: 5, name: 'Plump' },
+  { at: 4, name: 'Glowing' },
+  { at: 6, name: 'Plump' },
   { at: 7.5, name: 'Brimming' },
 ] as const;
 

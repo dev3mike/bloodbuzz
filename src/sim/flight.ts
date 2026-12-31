@@ -17,6 +17,8 @@ export class Flight {
   private pitchGoal = 0;
   yawRate = 0;
   clearance = 1;
+  /** 0 to 1. Builds up in continuous flight. */
+  rush = 0;
   dashLeft = 0;
   dashWait = 0;
   readonly dashDir = new Vector3();
@@ -28,11 +30,20 @@ export class Flight {
     this.yawRate = 0;
     this.dashLeft = 0;
     this.dashWait = 0;
+    this.rush = 0;
   }
 
   face(yaw: number, pitch: number) {
     this.yaw = this.yawGoal = yaw;
     this.pitch = this.pitchGoal = clamp(pitch, -F.maxPitch, F.maxPitch);
+  }
+
+  /** Turns smoothly towards a direction. */
+  turnTo(dir: Vector3, dt: number, time: number) {
+    const k = ease(dt, time),
+      yaw = Math.atan2(-dir.x, -dir.z) - this.yawGoal;
+    this.yawGoal += Math.atan2(Math.sin(yaw), Math.cos(yaw)) * k;
+    this.pitchGoal = lerp(this.pitchGoal, clamp(Math.asin(clamp(dir.y, -1, 1)), -F.maxPitch, F.maxPitch), k);
   }
 
   forward(out: Vector3) {
@@ -69,11 +80,16 @@ export class Flight {
     return len > 1 ? out.divideScalar(len) : out;
   }
 
-  /** Moves one step. Returns the impact speed of a new contact. */
-  move(dt: number, input: Input, world: World, load: number, pull: Vector3) {
+  /** Moves one step, along `course` if given. Returns the impact speed of a new contact. */
+  move(dt: number, input: Input, world: World, load: number, pull: Vector3, course: Vector3 | null = null) {
     this.dashWait = Math.max(0, this.dashWait - dt);
-    this.intent(input, wish);
-    const near = lerp(F.nearFactor, 1, smoothstep(F.nearSurface, F.farSurface, this.clearance));
+    if (course) wish.copy(course);
+    else this.intent(input, wish);
+    const onward = this.dashLeft > 0 || (course ? wish.length() > 0.9 : input.moveZ > 0.8);
+    this.rush = lerp(this.rush, onward ? 1 : 0, ease(dt, onward ? F.rushTime : F.rushFade));
+    // Careful near surfaces at first, but a rush carries on past them.
+    const open = smoothstep(F.nearSurface, F.farSurface, this.clearance),
+      near = lerp(F.nearFactor, 1, Math.max(open, this.rush ** 2)) * (1 + F.rushSpeed * this.rush);
     const heavy = 1 - load * F.heavySpeed;
     const pushing = wish.lengthSq() > 1e-4;
     wish.multiplyScalar(F.speed * near * heavy);
@@ -104,6 +120,7 @@ export class Flight {
       const lost = speed - step.length();
       if (step.lengthSq() < speed * speed) this.vel.copy(step);
       if (this.dashLeft > 0 && lost > speed * 0.6) this.dashLeft = 0;
+      if (lost > speed * 0.4) this.rush *= 0.5;
       return Math.max(0, lost);
     }
     return 0;

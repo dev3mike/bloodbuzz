@@ -143,6 +143,13 @@ export class Stage {
     this.camera.updateProjectionMatrix();
     this.out.uniforms.uAspect.value = w / h;
   }
+  /** Compiles shaders for the off-screen target, which needs other variants than the screen. */
+  async compile(scene: Scene, camera: PerspectiveCamera) {
+    this.renderer.setRenderTarget(this.target);
+    const done = this.renderer.compileAsync(scene, camera);
+    this.renderer.setRenderTarget(null);
+    await done;
+  }
   /** Updates shadows every frame instead of every third, for fast motion. */
   busy = false;
   private count = 0;

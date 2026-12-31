@@ -1,4 +1,4 @@
-import { BITE, HOSTS, LEVELS, ZONES } from '../sim/tuning';
+import { BITE, HOSTS, LEVELS, LOCK, THRILL, ZONES } from '../sim/tuning';
 import { clamp } from '../sim/math';
 import type { Game } from '../sim/game';
 import type { Device, Settings } from '../input/input';
@@ -9,33 +9,39 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = '') 
   e.innerHTML = html;
   return e;
 };
-const KEYS: Record<
-  Device,
-  { fly: string; look: string; drink: string; dash: string; lift: string; pause: string }
-> = {
+const KEYS: Record<Device, { drink: string; dash: string; help: [string, string][] }> = {
   mouse: {
-    fly: 'W A S D',
-    look: 'Mouse',
-    drink: 'Left button',
+    drink: 'Click',
     dash: 'Shift',
-    lift: 'Space / C',
-    pause: 'Esc',
+    help: [
+      ['Mouse', 'Look'],
+      ['Hold click', 'Fly where you look'],
+      ['Click on skin', 'Land and drink'],
+      ['Shift', 'Dash, dodge a hand'],
+      ['W A S D', 'Steer, take off'],
+      ['Space / C', 'Rise, sink'],
+    ],
   },
   pad: {
-    fly: 'Left stick',
-    look: 'Right stick',
     drink: 'Right trigger',
     dash: 'Left trigger',
-    lift: 'Shoulder buttons',
-    pause: 'Menu',
+    help: [
+      ['Sticks', 'Fly and look'],
+      ['Right trigger', 'Fly on, land and drink'],
+      ['Left trigger', 'Dash, dodge a hand'],
+      ['Shoulder buttons', 'Rise, sink'],
+    ],
   },
   touch: {
-    fly: 'Left thumb',
-    look: 'Right thumb',
-    drink: 'Drop button',
-    dash: 'Wing button',
-    lift: 'Arrows',
-    pause: 'Pause',
+    drink: 'Tap',
+    dash: 'Dodge',
+    help: [
+      ['Tap a spot', 'Fly there'],
+      ['Tap skin', 'Land and drink'],
+      ['Drag', 'Look around'],
+      ['Tap when a hand comes', 'Dodge'],
+      ['Left thumb', 'Steer, take off'],
+    ],
   },
 };
 const CREDITS = `<h2>Credits</h2>
@@ -78,19 +84,24 @@ export class UI {
   private readonly level: HTMLElement;
   private readonly lives: HTMLElement;
   private readonly ear: HTMLElement;
+  private readonly chain: HTMLElement;
+  private readonly ring: SVGSVGElement;
+  private readonly dot: SVGCircleElement;
+  /** Where the aim ring is drawn, in pixels from the centre. */
+  private aimAt: { x: number; y: number } | null = null;
   private readonly loader: HTMLElement;
   private captionLeft = 0;
   private titleLeft = 0;
   private promptText = '';
-  device: Device = 'mouse';
   screen = 'loading';
 
   constructor(
     private readonly settings: Settings,
     private readonly on: Handlers,
+    public device: Device,
   ) {
-    this.hud.innerHTML = `<svg class="ring" viewBox="-100 -100 200 200"><circle class="aim" r="30"/><circle class="beat" r="30"/><path class="arc"/></svg>
-      <div class="gauge"><div class="glass"><i class="fill"></i><b class="need"></b></div><div class="read"><span class="mg">0.0</span><small>mg</small><div class="level"></div><div class="lives"></div></div></div><div class="ear"><i></i></div><button class="pause" aria-label="Pause"></button>`;
+    this.hud.innerHTML = `<svg class="ring" viewBox="-100 -100 200 200"><circle class="aim" r="30"/><circle class="beat" r="30"/><circle class="dot" r="0.8"/><path class="arc"/></svg>
+      <div class="gauge"><div class="glass"><i class="fill"></i><b class="need"></b></div><div class="read"><span class="mg">0.0</span><small>mg</small><div class="level"></div><div class="lives"></div></div></div><div class="ear"><i></i></div><div class="chain"><b></b><i></i></div><button class="pause" aria-label="Pause"></button>`;
     const q = <T extends Element>(s: string) => this.hud.querySelector<T>(s)!;
     this.arc = q('.arc');
     this.beat = q('.beat');
@@ -100,10 +111,17 @@ export class UI {
     this.level = q('.level');
     this.lives = q('.lives');
     this.ear = q('.ear');
+    this.chain = q('.chain');
+    this.ring = q('.ring');
+    this.dot = q('.dot');
     q<HTMLElement>('.need').style.bottom = `${(BITE.need / BITE.capacity) * 100}%`;
     q<HTMLElement>('.pause').onclick = () => on.pause();
     this.hud.append(this.mark, this.tag);
-    this.loader = el('div', 'loader', '<h1>Bloodbuzz</h1><div><i></i></div><p>Waking her up</p>');
+    this.loader = el(
+      'div',
+      'loader',
+      `<h1>Bloodbuzz</h1><div><i></i></div><p>Waking her up</p>${this.help()}`,
+    );
     this.caption.setAttribute('role', 'status');
     this.root.append(this.hud, this.floats, this.prompt, this.title, this.caption, this.menu, this.loader);
     this.show('loading');
@@ -137,8 +155,8 @@ export class UI {
     c.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }
   private help() {
-    const k = KEYS[this.device];
-    return `<dl class="keys"><dt>${k.fly}</dt><dd>Fly</dd><dt>${k.look}</dt><dd>Look</dd><dt>${k.lift}</dt><dd>Rise, sink</dd><dt>${k.drink}</dt><dd>Hold to land and drink</dd><dt>${k.dash}</dt><dd>Dash</dd></dl>`;
+    const rows = KEYS[this.device].help.map(([key, does]) => `<dt>${key}</dt><dd>${does}</dd>`);
+    return `<dl class="keys">${rows.join('')}</dl>`;
   }
   private startMenu() {
     const best = +(localStorage.getItem('bloodbuzz.best') ?? 0);
@@ -259,7 +277,7 @@ export class UI {
       s = String(Math.floor(g.time % 60)).padStart(2, '0');
     this.page(
       `<h2>${won ? 'Home, and full' : cause}</h2><p class="lead">${won ? `${LEVELS[g.level].name}, with ${g.lives} ${g.lives === 1 ? 'life' : 'lives'} to spare.` : 'The family sleeps well tonight.'}</p><div class="score"><span>${score.toLocaleString('en')}</span>${record ? '<small>New best</small>' : `<small>Best ${best.toLocaleString('en')}</small>`}</div>
-      <dl class="keys"><dt>${g.best.toFixed(1)} mg</dt><dd>Most blood carried</dd><dt>${g.wings}</dt><dd>Escapes by a wing</dd><dt>${g.rhythm}</dt><dd>Sips on the heartbeat</dd><dt>${g.zonesBitten.size}</dt><dd>Kinds of skin tasted</dd><dt>${m}:${s}</dt><dd>In the room</dd></dl><p class="best">Bitten: ${names}</p>`,
+      <dl class="keys"><dt>${g.best.toFixed(1)} mg</dt><dd>Most blood carried</dd><dt>${g.wings}</dt><dd>Escapes by a wing</dd><dt>${g.rhythm}</dt><dd>Sips on the heartbeat</dd><dt>x${g.bestChain}</dt><dd>Longest chain</dd><dt>${g.zonesBitten.size}</dt><dd>Kinds of skin tasted</dd><dt>${m}:${s}</dt><dd>In the room</dd></dl><p class="best">Bitten: ${names}</p>`,
       this.button('Fly again', () => this.on.restart(), 'main'),
       this.row(['Leave', () => this.on.quit()]),
     );
@@ -286,8 +304,14 @@ export class UI {
     this.prompt.classList.toggle('on', !!text);
     if (text) this.prompt.innerHTML = text;
   }
-  key(k: keyof (typeof KEYS)['mouse']) {
-    return `<kbd>${KEYS[this.device][k].split(' / ')[0]}</kbd>`;
+  key(k: 'drink' | 'dash') {
+    return `<kbd>${KEYS[this.device][k]}</kbd>`;
+  }
+  /** Restarts the pop of the chain counter. */
+  cheer() {
+    this.chain.classList.remove('pop');
+    void this.chain.offsetWidth;
+    this.chain.classList.add('pop');
   }
   float(text: string, cls = '') {
     const f = el('div', `float ${cls}`, text);
@@ -307,6 +331,7 @@ export class UI {
     g: Game,
     warn: { angle: number; time: number; warn: number; white: number } | null,
     marker: Marker | null,
+    aim: Marker | null,
   ) {
     if (this.captionLeft > 0 && (this.captionLeft -= dt) <= 0) this.caption.classList.remove('on');
     if (this.titleLeft > 0 && (this.titleLeft -= dt) <= 0) this.title.classList.remove('on');
@@ -322,12 +347,32 @@ export class UI {
     this.ear.classList.toggle('hot', worst > 0.7);
     const t = g.phase === 'flying' ? g.target : null,
       feeding = g.phase === 'feeding';
-    if (t) {
-      const k = clamp(t.distance / BITE.reach, 0, 1);
-      this.dashes.setAttribute('r', String(15 + 24 * k));
-      this.dashes.style.opacity = String(0.95 - 0.45 * k);
+    this.dot.style.opacity = g.phase === 'flying' && !g.course ? '0.8' : '0';
+    this.chain.classList.toggle('on', g.chain > 1);
+    if (g.chain > 1) {
+      this.chain.children[0].textContent = `x${g.chain}`;
+      (this.chain.children[1] as HTMLElement).style.transform = `scaleX(${g.chainLeft / THRILL.keep})`;
+    }
+    if (t && aim) {
+      const k = clamp(t.distance / LOCK.range, 0, 1),
+        x = aim.x - innerWidth / 2,
+        y = aim.y - innerHeight / 2,
+        ease = 1 - Math.exp(-dt / 0.05),
+        at = (this.aimAt ??= { x, y }),
+        unit = 200 / this.ring.clientWidth;
+      at.x += (x - at.x) * ease;
+      at.y += (y - at.y) * ease;
+      this.dashes.setAttribute('r', String(20 - 11 * k));
+      this.dashes.setAttribute('cx', String(at.x * unit));
+      this.dashes.setAttribute('cy', String(at.y * unit));
+      this.dashes.style.opacity = '0.95';
+      this.dashes.classList.toggle('going', !!g.course);
+      this.tag.style.transform = `translate(calc(${at.x}px - 50%), calc(${at.y}px + ${(20 - 11 * k) / unit + 10}px))`;
       this.tag.textContent = `${HOSTS[t.anchor.host].name}  ·  ${ZONES[t.zone].label}`;
-    } else this.dashes.style.opacity = '0';
+    } else {
+      this.dashes.style.opacity = '0';
+      this.aimAt = null;
+    }
     this.tag.style.opacity = t ? '1' : '0';
     if (feeding && g.bite?.pierced) {
       const p = g.beatPhase,

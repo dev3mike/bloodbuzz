@@ -137,14 +137,24 @@ describe('biting', () => {
     before();
     expect(s.run(2, { drink: true }, () => s.game.phase === 'feeding')).toBe(true);
   });
-  it('lets go when the button is released', () => {
+  it('keeps drinking without a button and takes off when steering', () => {
     const h = teen(),
       s = ready(h);
     landOn(s, h);
-    s.run(1.5, { drink: true });
-    s.run(0.6);
+    s.run(2);
+    expect(s.game.phase).toBe('feeding');
+    expect(s.game.blood).toBeGreaterThan(0.5);
+    s.run(0.1, { moveZ: 1 });
     expect(s.game.phase).toBe('flying');
     expect(s.has('takeoff')).toBe(true);
+  });
+  it('does not take off while the stick is still held from the approach', () => {
+    const h = teen(),
+      s = ready(h);
+    s.game.flight.place(new Vector3(0, 1.2, 0.5), 0);
+    expect(s.run(3, { drink: true, moveZ: 1 }, () => s.game.phase === 'feeding')).toBe(true);
+    s.run(1, { moveZ: 1 });
+    expect(s.game.phase).toBe('feeding');
   });
   it('gives a bonus for pressing on the pulse, and none off it', () => {
     const tryAt = (phase: number) => {
@@ -165,6 +175,83 @@ describe('biting', () => {
     landOn(s, h);
     s.run(5.2, { drink: true });
     expect(s.has('warning')).toBe(false);
+  });
+});
+
+describe('flying to a spot', () => {
+  const at = (s: ReturnType<typeof ready>, p: Vector3) => p.clone().sub(s.game.flight.pos).normalize();
+  it('crosses the room and bites after one tap near skin', () => {
+    const h = teen(),
+      s = ready(h);
+    s.game.flight.place(new Vector3(1.5, 1.4, 1.8), 0.5);
+    s.run(DT, { tap: at(s, h.centre.clone().add(new Vector3(0.2, 0, 0))) });
+    expect(s.run(4, {}, () => s.game.phase === 'feeding')).toBe(true);
+    s.run(2);
+    expect(s.game.blood).toBeGreaterThan(0.5);
+  });
+  it('flies to a tapped wall and stops in front of it', () => {
+    const s = ready(teen());
+    s.game.flight.place(new Vector3(0, 1.4, 1.5), 0);
+    s.run(DT, { tap: new Vector3(1, 0, 0) });
+    s.run(3);
+    expect(s.game.course).toBeNull();
+    expect(s.game.flight.pos.x).toBeGreaterThan(2.4);
+    expect(s.game.flight.pos.x).toBeLessThan(2.95);
+  });
+  it('gives control back when the player steers', () => {
+    const h = teen(),
+      s = ready(h);
+    s.run(DT, { tap: at(s, h.centre) });
+    expect(s.game.course).not.toBeNull();
+    s.run(DT, { moveX: 1 });
+    expect(s.game.course).toBeNull();
+  });
+  it('flies forward while the button is held', () => {
+    const s = ready(new BallHost('teen', new Vector3(2.5, 0.3, 2)));
+    s.game.flight.place(new Vector3(0, 1.4, 2), 0);
+    s.run(1, { drink: true });
+    expect(s.game.flight.pos.z).toBeLessThan(0.8);
+  });
+  it('dodges a strike with a tap', () => {
+    const h = teen(),
+      s = ready(h);
+    s.game.bites = 1;
+    landOn(s, h);
+    s.run(12, {}, () => s.has('white'));
+    s.run(DT, { tap: new Vector3(0, 0, -1) });
+    s.run(0.5);
+    expect(s.has('wing')).toBe(true);
+    expect(s.game.lives).toBe(LIVES);
+  });
+  it('leaves through the window after a tap on it', () => {
+    const s = ready(teen());
+    s.game.blood = BITE.need;
+    s.game.flight.place(new Vector3(1, 1.2, 0), 0);
+    s.run(DT, { tap: at(s, s.world.exit) });
+    s.run(4);
+    expect(s.game.phase).toBe('won');
+  });
+});
+
+describe('daring flight', () => {
+  it('builds speed in continuous flight', () => {
+    const s = ready(new BallHost('teen', new Vector3(2.5, 0.3, 2)));
+    s.game.flight.place(new Vector3(0, 1.4, 2.2), 0);
+    s.run(0.3, { moveZ: 1 });
+    const early = s.game.flight.vel.length();
+    s.run(0.9, { moveZ: 1 });
+    expect(s.game.flight.vel.length()).toBeGreaterThan(early * 1.15);
+  });
+  it('rewards skimming a wall, but not without end', () => {
+    const s = ready(new BallHost('teen', new Vector3(2.5, 0.3, 2)));
+    s.game.flight.place(new Vector3(-2.92, 1.4, 2.4), 0);
+    s.run(2.4, { moveZ: 1 });
+    const skims = s.log.filter(e => e.type === 'thrill');
+    expect(skims.length).toBeGreaterThan(0);
+    expect(skims.length).toBeLessThanOrEqual(3);
+    expect(s.game.style).toBeGreaterThan(0);
+    s.run(7);
+    expect(s.game.chain).toBe(0);
   });
 });
 

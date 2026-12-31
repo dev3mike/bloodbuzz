@@ -13,14 +13,18 @@ npm run dev
 
 | Action | Keyboard and mouse | Gamepad | Touch |
 |---|---|---|---|
-| Fly | WASD | Left stick | Left thumb |
-| Look | Mouse | Right stick | Right thumb |
-| Rise, sink | Space, C | Shoulder buttons | Arrows |
-| Land and drink | Hold left button | Right trigger | Drop button |
-| Dash | Shift | Left trigger | Wing button |
+| Look | Mouse | Right stick | Drag |
+| Fly | Hold left button, or WASD | Right trigger, or left stick | Tap a spot, hold Fly, or left thumb |
+| Land and drink | Click with skin in the sights | Right trigger | Tap skin |
+| Sip on the heartbeat | Click | Right trigger | Tap |
+| Dash, dodge | Shift or right button | Left trigger | Tap when a hand comes, or Dash |
+| Take off | WASD | Left stick | Left thumb or Dash |
+| Rise, sink | Space, C | Shoulder buttons | Look up or down |
 | Pause | Esc | Menu | Pause button |
 
-Collect 3 mg of blood to be able to leave through the window. You have three lives.
+Skimming surfaces, buzzing past ears, sipping on the beat and last-moment dodges build a chain that multiplies the points.
+
+Collect 4 mg of blood to be able to leave through the window. You have three lives.
 
 `npm run build` writes a static site to `dist/`.
 
@@ -44,6 +48,7 @@ node tools/shot.mjs /tmp/out tools/strikes.js  # checks that every slap lands
 | `src/app.ts` | Game loop |
 | `src/sim` | Game rules, independent of rendering |
 | `src/world` | Room, people and pets |
+| `src/assets` | Packed models and textures: `full`, and `small` for phones |
 | `src/render` | Shaders, effects and post-processing |
 | `src/audio`, `src/input`, `src/ui` | Sound, controls and interface |
 | `art/blender` | Blender scripts that generate the models |

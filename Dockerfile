@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN npm test && npm run build
+RUN find dist -name '*.js' -o -name '*.css' -o -name '*.glb' | xargs gzip -9 -k
 
 FROM nginx:1.29-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf

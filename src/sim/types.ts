@@ -1,4 +1,5 @@
 import type { Vector3 } from 'three';
+import type { Thrill } from './tuning';
 
 export type HostId = 'grandpa' | 'teen' | 'dad' | 'mom' | 'dog' | 'cat';
 export type Zone = 'eyelid' | 'ear' | 'nose' | 'face' | 'neck' | 'hand' | 'arm' | 'leg' | 'foot' | 'body';
@@ -10,8 +11,11 @@ export interface Input {
   moveZ: number;
   lookX: number;
   lookY: number;
+  /** Press to bite, or to sip while feeding. Hold to fly forward. */
   drink: boolean;
   dash: boolean;
+  /** Direction of a spot the player tapped, from the eye. */
+  tap: Vector3 | null;
 }
 export const idleInput = (): Input => ({
   moveX: 0,
@@ -21,6 +25,7 @@ export const idleInput = (): Input => ({
   lookY: 0,
   drink: false,
   dash: false,
+  tap: null,
 });
 
 /** A spot on a body, stored so it can be found again after the body moves. */
@@ -85,6 +90,8 @@ export interface World {
   /** Distance to the nearest solid surface, capped at `limit`. */
   clearance(p: Vector3, limit: number): number;
   collide(p: Vector3, radius: number): boolean;
+  /** Distance to the first solid surface along a line, capped at `limit`. */
+  trace(p: Vector3, dir: Vector3, limit: number): number;
 }
 
 export type SimEvent =
@@ -101,6 +108,7 @@ export type SimEvent =
   | { type: 'slap'; striker: HostId; point: Vector3; hit: boolean }
   | { type: 'wing'; bonus: number }
   | { type: 'mood'; host: HostId; mood: Mood }
+  | { type: 'thrill'; kind: Thrill; chain: number; points: number }
   | { type: 'dash' }
   | { type: 'bump'; speed: number }
   | { type: 'level'; level: number }

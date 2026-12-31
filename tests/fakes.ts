@@ -80,6 +80,11 @@ export class BoxWorld implements World {
   clearance(p: Vector3, limit: number) {
     return Math.min(limit, ...this.walls(p).map(d => Math.max(0, d)));
   }
+  trace(p: Vector3, dir: Vector3, limit: number) {
+    const near = (x: number, d: number, lo: number, hi: number) =>
+      d > 1e-9 ? (hi - x) / d : d < -1e-9 ? (lo - x) / d : Infinity;
+    return Math.min(limit, near(p.x, dir.x, -3, 3), near(p.y, dir.y, 0, 2.6), near(p.z, dir.z, -2.5, 2.5));
+  }
   collide(p: Vector3, r: number) {
     const q = p.clone();
     p.x = Math.min(3 - r, Math.max(-3 + r, p.x));

@@ -70,7 +70,50 @@ a {
   stroke-width: 0.9;
   stroke-dasharray: 3.2 3.6;
   transition: opacity 0.15s;
+  transform-box: fill-box;
+  transform-origin: center;
   animation: turn 9s linear infinite;
+}
+.aim.going {
+  stroke: #ff6a4c;
+  stroke-width: 1.6;
+  animation-duration: 1.6s;
+}
+.dot {
+  fill: var(--ink);
+  transition: opacity 0.2s;
+}
+.chain {
+  position: absolute;
+  left: 50%;
+  top: calc(22px + env(safe-area-inset-top));
+  width: 74px;
+  margin-left: -37px;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.chain b {
+  display: block;
+  font-size: 30px;
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+}
+.chain i {
+  display: block;
+  height: 2px;
+  margin-top: 4px;
+  background: var(--warm);
+  transform-origin: left;
+}
+.chain.pop b {
+  animation: pop 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes pop {
+  from {
+    transform: scale(1.8);
+    color: #fff;
+  }
 }
 .beat {
   stroke: #ffd9c9;
@@ -98,8 +141,7 @@ a {
 .tag {
   position: absolute;
   left: 50%;
-  top: calc(50% + min(15vh, 21vw));
-  transform: translateX(-50%);
+  top: 50%;
   font-size: 13px;
   letter-spacing: 0.16em;
   white-space: pre;
@@ -573,61 +615,86 @@ h2 {
 #touch button:active {
   background: rgba(255, 240, 224, 0.25);
 }
-.t-drink {
-  right: calc(28px + env(safe-area-inset-right));
-  bottom: calc(36px + env(safe-area-inset-bottom));
-  width: 88px;
-  height: 88px;
-}
-.t-drink:before {
-  content: '';
+#touch button i {
   position: absolute;
-  left: 31px;
-  top: 30px;
+  left: 50%;
+  top: 42%;
+}
+#touch button span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 15%;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+}
+.t-drink {
+  right: calc(26px + env(safe-area-inset-right));
+  bottom: calc(30px + env(safe-area-inset-bottom));
+  width: 104px;
+  height: 104px;
+}
+.t-drink i {
   width: 26px;
   height: 26px;
+  margin: -14px -13px;
   background: var(--blood);
   border-radius: 0 50% 50% 50%;
   transform: rotate(45deg);
 }
-.t-dash {
-  right: calc(134px + env(safe-area-inset-right));
-  bottom: calc(34px + env(safe-area-inset-bottom));
-  width: 66px;
-  height: 66px;
+[data-drink='Fly'] .t-drink i {
+  margin: -8px -11px;
+  background: none;
+  border: solid var(--ink);
+  border-width: 3px 0 0 3px;
+  border-radius: 0;
 }
-.t-dash:before {
-  content: '';
-  position: absolute;
-  inset: 22px 24px 22px 17px;
+#touch[data-drink='Bite'] .t-drink {
+  border-color: var(--ink);
+  background: rgba(150, 20, 14, 0.5);
+}
+.t-dash {
+  right: calc(144px + env(safe-area-inset-right));
+  bottom: calc(26px + env(safe-area-inset-bottom));
+  width: 78px;
+  height: 78px;
+}
+.t-dash i {
+  width: 18px;
+  height: 18px;
+  margin: -11px -14px;
   border: solid var(--ink);
   border-width: 2.5px 2.5px 0 0;
   transform: rotate(45deg);
 }
-.t-up,
-.t-down {
-  right: calc(38px + env(safe-area-inset-right));
-  width: 52px;
-  height: 52px;
+#touch[data-dash='Dodge'] .t-dash {
+  border-color: #fff;
+  background: rgba(216, 56, 44, 0.8);
+  animation: alarm 0.3s ease-in-out infinite alternate;
 }
-.t-up {
-  bottom: calc(204px + env(safe-area-inset-bottom));
+@keyframes alarm {
+  to {
+    transform: scale(1.14);
+  }
 }
-.t-down {
-  bottom: calc(142px + env(safe-area-inset-bottom));
-}
-.t-up:before,
-.t-down:before {
-  content: '';
+.ripple {
   position: absolute;
-  inset: 21px 17px 15px;
-  border: solid var(--ink);
-  border-width: 2.5px 0 0 2.5px;
-  transform: rotate(45deg);
+  width: 56px;
+  height: 56px;
+  margin: -28px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  animation: ripple 0.45s ease-out forwards;
 }
-.t-down:before {
-  inset: 14px 17px 22px;
-  transform: rotate(225deg);
+@keyframes ripple {
+  from {
+    transform: scale(0.2);
+  }
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
 }
 .stick {
   position: absolute;
@@ -654,7 +721,7 @@ h2 {
   height: 84px;
 }
 [data-device='touch'] .prompt {
-  bottom: calc(24px + env(safe-area-inset-bottom));
+  bottom: calc(32px + env(safe-area-inset-bottom));
   width: 46vw;
   font-size: 14px;
 }
@@ -710,7 +777,9 @@ h2 {
 @media (prefers-reduced-motion: reduce) {
   .aim,
   .mark i,
-  .title.on b {
+  .title.on b,
+  .chain.pop b,
+  #touch .t-dash {
     animation: none;
   }
 }

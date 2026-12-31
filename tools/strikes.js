@@ -3,7 +3,7 @@
 const rows = await p.evaluate(() => {
   app.manual = true;
   const V = app.game.flight.pos.constructor,
-    idle = { moveX: 0, moveY: 0, moveZ: 0, lookX: 0, lookY: 0, drink: false, dash: false },
+    idle = { moveX: 0, moveY: 0, moveZ: 0, lookX: 0, lookY: 0, drink: false, dash: false, tap: null },
     rows = [];
   const run = (s, i, until) => {
     app.pilot = () => ({ ...idle, ...i });
