@@ -2,12 +2,6 @@ import type { PerspectiveCamera, Vector3 } from 'three';
 import { clamp } from '../sim/math';
 import type { HostId } from '../sim/types';
 
-const VOICES: Record<string, { pitch: number; size: number; rate: number }> = {
-  grandpa: { pitch: 92, size: 0.92, rate: 0.19 },
-  teen: { pitch: 165, size: 1.08, rate: 0.12 },
-  dad: { pitch: 108, size: 0.95, rate: 0.14 },
-  mom: { pitch: 205, size: 1.16, rate: 0.13 },
-};
 const VOWELS = [
   [730, 1090, 2440],
   [530, 1840, 2480],
@@ -17,7 +11,7 @@ const VOWELS = [
   [640, 1190, 2390],
 ];
 
-/** Synthesises all audio from tones and noise. */
+/** Synthesises all effects from tones and noise, and plays the recorded voices. */
 export class Sound {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -36,6 +30,11 @@ export class Sound {
   private zap!: { gain: GainNode; pan: PannerNode };
   private flow!: GainNode;
   private tension!: { gain: GainNode; osc: OscillatorNode };
+  private readonly voices = new Map<string, AudioBuffer>();
+  private readonly talking = new Map<
+    HostId,
+    { source: AudioBufferSourceNode; out: GainNode; pan: PannerNode; since: number }
+  >();
   volume = 0.8;
 
   /** Must be called from a click or key press, as browsers require. */
@@ -384,12 +383,60 @@ export class Sound {
     );
   }
 
-  /** Wordless, speech-like voices. Captions carry the meaning. */
-  say(who: HostId, p: Vector3, syllables: number, mood = 1) {
-    if (!this.ctx) return;
-    const v = VOICES[who];
-    if (v) this.speak(v.pitch * mood, v.size, v.rate, syllables, 0.7, this.at(p, 0.8, 0.9));
+  /** Loads the recorded voices. Decoding needs no click, so they are ready before the first line. */
+  async loadVoices(urls: Map<string, string>) {
+    const decoder = new OfflineAudioContext(1, 1, 24000);
+    await Promise.all(
+      [...urls].map(async ([id, url]) => {
+        const data = await fetch(url).then(r => r.arrayBuffer());
+        this.voices.set(id, await decoder.decodeAudioData(data));
+      }),
+    );
   }
+  /** Says a recorded line at a position. Returns its length in seconds, or 0 if it cannot play. */
+  say(id: string, who: HostId, p: Vector3) {
+    const buffer = this.voices.get(id);
+    if (!this.ctx || !buffer) return 0;
+    this.hush(who);
+    const source = this.ctx.createBufferSource(),
+      out = this.ctx.createGain(),
+      pan = this.panner(0.9, 0.8);
+    source.buffer = buffer;
+    this.put(pan, p);
+    source.connect(out).connect(pan);
+    pan.connect(this.room);
+    pan.connect(this.wet);
+    source.onended = () => {
+      pan.disconnect();
+      if (this.talking.get(who)?.source === source) this.talking.delete(who);
+    };
+    source.start();
+    this.talking.set(who, { source, out, pan, since: this.now });
+    return buffer.duration;
+  }
+  /** Moves a voice with its speaker. Returns how loud it is right now, 0 to 1. */
+  voiceAt(who: HostId, p: Vector3) {
+    const v = this.talking.get(who);
+    if (!v) return 0;
+    this.put(v.pan, p);
+    const wave = v.source.buffer!,
+      data = wave.getChannelData(0),
+      from = Math.floor((this.now - v.since) * wave.sampleRate),
+      to = Math.min(data.length, from + wave.sampleRate * 0.04);
+    let sum = 0;
+    for (let i = from; i < to; i += 4) sum += data[i] ** 2;
+    return to > from ? clamp(Math.sqrt((sum * 4) / (to - from)) * 5, 0, 1) : 0;
+  }
+  /** Fades out one speaker, or everybody. */
+  hush(who?: HostId) {
+    for (const [id, v] of this.talking) {
+      if (who && id !== who) continue;
+      v.out.gain.setTargetAtTime(0, this.now, 0.03);
+      v.source.stop(this.now + 0.15);
+      this.talking.delete(id);
+    }
+  }
+  /** Wordless, speech-like murmur of the television. */
   private speak(
     pitch: number,
     size: number,

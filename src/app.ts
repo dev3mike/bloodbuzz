@@ -1,4 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
+import { reactions, recordings, talks, type Line, type Mood as LineMood } from './audio/dialogue';
 import { Sound } from './audio/sound';
 import { Controls, type Settings } from './input/input';
 import { InsectView } from './render/insect';
@@ -21,37 +22,6 @@ const STEP = 1 / 60,
   /** Rising notes for a growing chain, in semitones. */
   SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19],
   q = new Quaternion();
-const LINES: Record<
-  'wake' | 'bitten' | 'hear' | 'search' | 'miss' | 'calm',
-  Partial<Record<HostId, string[]>>
-> = {
-  wake: { grandpa: ['Hm? What? I was awake.', 'Who’s touching my face?'] },
-  bitten: {
-    grandpa: ['Ow! Something got me.'],
-    teen: ['Ow. Lag spike, but in my arm.', 'What bit me?'],
-    dad: ['Ow! Something bit me.', 'Right. This is war.'],
-    mom: ['Ouch! It got me!', 'That is going to itch for a week.'],
-  },
-  hear: {
-    mom: ['Shh. Do you hear buzzing?', 'There is one in here. I can hear it.'],
-    dad: ['Is that a mosquito?'],
-    teen: ['Something’s buzzing.'],
-    grandpa: ['Is that the telly?'],
-  },
-  search: {
-    dad: ['Nobody move. I’ll find it.', 'Where did it go?'],
-    mom: ['It’s still in here.', 'Look by the lamp!'],
-    teen: ['Can we just turn the lights off?'],
-    grandpa: ['Hold still, you little devil.'],
-  },
-  miss: {
-    dad: ['Missed! So close.'],
-    mom: ['It’s so fast!'],
-    teen: ['No way. I hit that.'],
-    grandpa: ['Blast.'],
-  },
-  calm: { mom: ['Maybe it’s gone.'], dad: ['I think I scared it off.'] },
-};
 const ENDS = { swat: 'Flattened', zap: 'Crisp', cat: 'Caught by the cat' };
 type Mode = 'loading' | 'start' | 'play' | 'pause' | 'end';
 
@@ -106,7 +76,10 @@ export class App {
   private leaving = 0;
   private readonly world: Vector3[] = [new Vector3(), new Vector3(), new Vector3()];
   private readonly welts: Anchor[] = [];
-  private readonly speaking = new Map<HostId, number>();
+  /** Rest of the current conversation. */
+  private talk: Line[] = [];
+  private talksLeft: Line[][] = [];
+  private chatWait = 0;
   private quiet = 0;
   private taughtBeat = false;
   private seenFirst = false;
@@ -181,6 +154,8 @@ export class App {
     }
     B.uVein.value = B.uGlass.value = 0;
     this.stage.look.dash = 0;
+    // Voices load behind the title screen. Captions carry the lines if they fail.
+    this.sound.loadVoices(recordings).catch(e => console.warn('Voices could not be loaded', e));
     this.last = performance.now();
     requestAnimationFrame(t => this.frame(t));
   }
@@ -207,7 +182,11 @@ export class App {
         0;
     this.spare = 0;
     this.seenFirst = false;
-    this.speaking.clear();
+    this.sound.hush();
+    this.talk = [];
+    this.talksLeft = [...talks].sort(() => Math.random() - 0.5);
+    this.chatWait = 1.5;
+    this.quiet = 0;
   }
   private toStart() {
     this.mode = 'start';
@@ -520,7 +499,7 @@ export class App {
     for (const [id, h] of this.room.people) {
       const zone = feeding && bite!.mind.id === id ? bite!.hit.zone : null;
       h.bitten = zone === 'eyelid' || zone === 'face' || zone === 'nose' || zone === 'ear' || zone === 'neck';
-      h.speech = (this.speaking.get(id) ?? 0) > 0 ? 1 : 0;
+      h.speech = this.sound.voiceAt(id, h.head(a));
     }
     this.dashFx = Math.max(0, this.dashFx - dt * 3.2);
     this.hurt = Math.max(0, this.hurt - dt * 0.9);
@@ -577,16 +556,42 @@ export class App {
   }
 
   // Events
-  private speak(id: HostId, kind: keyof typeof LINES, always = false) {
+  private react(id: HostId, mood: LineMood, always = false) {
     if (!always && this.quiet > 0) return;
-    const list = LINES[kind][id];
-    if (!list) return;
-    const text = list[Math.floor(Math.random() * list.length)],
-      n = Math.max(2, Math.round(text.length / 5));
-    this.quiet = 4.5;
-    this.speaking.set(id, n * 0.15);
-    this.ui.say(HOSTS[id].name, text, 1.6 + text.length * 0.05);
-    this.sound.say(id, this.game.mind(id).body.head(a), n, kind === 'bitten' ? 1.25 : 1);
+    const list = reactions(mood, id);
+    if (!list.length) return;
+    this.talk.length = 0;
+    this.sound.hush();
+    this.quiet = this.speak(list[Math.floor(Math.random() * list.length)]) + 2.5;
+  }
+  /** Says a line and shows its caption. Returns how long it takes. */
+  private speak({ id, host, text }: Line) {
+    const time = this.sound.say(id, host, this.game.mind(host).body.head(a)) || 1 + text.length * 0.05;
+    this.ui.say(HOSTS[host].name, text, time + 0.6);
+    return time;
+  }
+  /** Family small talk, until somebody notices the insect. */
+  private converse(dt: number) {
+    const g = this.game,
+      calm = !g.strike && g.minds.every(x => x.id === 'cat' || x.mood === 'relaxed');
+    if (!calm || g.phase === 'entering' || g.phase === 'down' || g.over) {
+      this.talk.length = 0;
+      return;
+    }
+    if (this.quiet > 0) return;
+    if (this.talk.length) {
+      this.quiet = this.speak(this.talk.shift()!) + 0.25;
+      if (!this.talk.length) this.chatWait = 9 + Math.random() * 8;
+      return;
+    }
+    this.chatWait -= dt;
+    if (this.chatWait > 0) return;
+    // Grandpa sleeps until he is bitten.
+    const awake = this.talksLeft.findIndex(
+      t => g.mind('grandpa').bites > 0 || t.every(l => l.host !== 'grandpa'),
+    );
+    if (awake >= 0) this.talk = [...this.talksLeft.splice(awake, 1)[0]];
+    else this.chatWait = 5;
   }
   private on(e: SimEvent) {
     const g = this.game,
@@ -635,7 +640,7 @@ export class App {
           s.chime([0, 7, 12]);
         }
         if (e.host !== 'dog' && !g.strike)
-          this.speak(e.host, e.first && e.host === 'grandpa' ? 'wake' : 'bitten', true);
+          this.react(e.host, e.first && e.host === 'grandpa' ? 'wake' : 'bitten', true);
         if (!g.canLeave && !this.seenFirst) {
           this.seenFirst = true;
           ui.hint(`${BITE.need} mg is enough to go home on`);
@@ -661,16 +666,16 @@ export class App {
         this.shake = 1.2;
         this.controls.rumble(1, 160);
         ui.hint(g.canLeave ? 'Fly home, or risk another bite' : '');
-        if (!e.hit && e.striker !== 'cat') this.speak(e.striker, 'miss', true);
+        if (!e.hit && e.striker !== 'cat') this.react(e.striker, 'miss', true);
         break;
       case 'wing':
         ui.big('By a wing', `+${e.bonus.toFixed(1)} mg`);
         s.chime([12, 16, 19, 24], 0.07, 0.05);
         break;
       case 'mood':
-        if (e.mood === 'suspicious') this.speak(e.host, 'hear');
-        else if (e.mood === 'searching') this.speak(e.host, 'search');
-        else if (e.mood === 'relaxed') this.speak(e.host, 'calm');
+        if (e.mood === 'suspicious') this.react(e.host, 'hear');
+        else if (e.mood === 'searching') this.react(e.host, 'search');
+        else if (e.mood === 'relaxed') this.react(e.host, 'calm');
         break;
       case 'dash':
         this.dashFx = 1;
@@ -744,7 +749,7 @@ export class App {
   }
   private words(dt: number) {
     this.quiet = Math.max(0, this.quiet - dt);
-    for (const [k, v] of this.speaking) this.speaking.set(k, v - dt);
+    this.converse(dt);
     if (this.game.phase === 'flying' && this.game.bites === 0 && !this.game.strike)
       this.ui.hint(this.lesson());
     if (this.game.zapPull > 0.12 && this.game.phase === 'flying') this.ui.hint('Do not look at the light');

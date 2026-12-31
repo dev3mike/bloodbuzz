@@ -8,10 +8,11 @@
 | Cat | [3d modelling my cat: Fripouille](https://sketchfab.com/3d-models/3d-modelling-my-cat-fripouille-0ab14bf98e754f8d90fe1bf1c84ca66c) by guillaume bolis | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | New skeleton, pose and animation |
 | People, clothes, hair | [MakeHuman](http://www.makehumancommunity.org) and its community asset packs | CC0 | Posed and combined |
 | Surface textures | [Poly Haven](https://polyhaven.com) | CC0 | Resized and recoloured |
+| Voices | Generated with [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) from the lines in `src/audio/lines.json` | Apache 2.0 (model) | Trimmed, levelled and pitched |
 
 If you publish the game, keep the dog and cat credits. They are shown on the in-game Credits page.
 
-The room, furniture, props, wall pictures, mosquito and sounds are original and covered by the MIT licence.
+The room, furniture, props, wall pictures, mosquito and sound effects are original and covered by the MIT licence.
 
 ## Rebuilding
 
@@ -30,4 +31,11 @@ tools/people.sh
 tools/pets.sh
 blender -b --python-exit-code 1 -P art/blender/room.py -- bake 400
 node tools/pack.mjs
+```
+
+The voices are separate. After changing `src/audio/lines.json`, record them again with Python, `qwen_tts` and ffmpeg. Everything runs locally:
+
+```bash
+python tools/voices.py                  # all lines
+python tools/voices.py bitten_dad_0     # one line
 ```

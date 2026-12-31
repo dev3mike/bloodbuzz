@@ -1,0 +1,58 @@
+{
+  "wake": {
+    "grandpa": ["Hm? What? I was awake.", "Who’s touching my face?"]
+  },
+  "bitten": {
+    "grandpa": ["Ow! Something got me.", "Ooh, that stings!"],
+    "teen": ["Ow. Lag spike, but in my arm.", "Ow! What bit me?"],
+    "dad": ["Ow! Something bit me.", "Right. This is war."],
+    "mom": ["Ouch! It got me!", "That is going to itch for a week."]
+  },
+  "hear": {
+    "mom": ["Shh. Do you hear buzzing?", "There is one in here. I can hear it."],
+    "dad": ["Is that a mosquito?", "What is that noise?"],
+    "teen": ["Something’s buzzing.", "Mom, there’s a bug in here."],
+    "grandpa": ["Is that the telly?", "What’s that humming?"]
+  },
+  "search": {
+    "dad": ["Nobody move. I’ll find it.", "Where did it go?"],
+    "mom": ["It’s still in here.", "Look by the lamp!"],
+    "teen": ["Can we just turn the lights off?", "It’s behind you!"],
+    "grandpa": ["Hold still, you little devil."]
+  },
+  "miss": {
+    "dad": ["Missed! So close.", "Come on!"],
+    "mom": ["It’s so fast!", "I had it!"],
+    "teen": ["No way. I hit that.", "That was a hit!"],
+    "grandpa": ["Blast.", "I used to be quicker."]
+  },
+  "calm": {
+    "mom": ["Maybe it’s gone."],
+    "dad": ["I think I scared it off."],
+    "teen": ["Finally."]
+  },
+  "chat": [
+    [
+      ["mom", "Did anyone feed the cat?"],
+      ["dad", "I thought you did."],
+      ["teen", "The cat says no."]
+    ],
+    [
+      ["dad", "Who left the window open?"],
+      ["grandpa", "It lets the fresh air in."],
+      ["mom", "And everything else."]
+    ],
+    [
+      ["mom", "Five more minutes, Leo."],
+      ["teen", "I can’t pause it, it’s online."]
+    ],
+    [
+      ["grandpa", "In my day, we had one channel."],
+      ["teen", "And you watched it twice."]
+    ],
+    [
+      ["dad", "Is anyone having that last slice?"],
+      ["mom", "Yes. Me."]
+    ]
+  ]
+}

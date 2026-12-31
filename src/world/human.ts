@@ -494,11 +494,13 @@ export class Human extends SkinnedBody {
     this.morph('browInnerUp', this.startle * 0.8 * still);
     this.morph('mouthFrownLeft', this.brow * 0.5 * still);
     this.morph('mouthFrownRight', this.brow * 0.5 * still);
-    const chat = this.speech * (0.18 + 0.16 * Math.sin(this.time * 19) + 0.1 * Math.sin(this.time * 31)),
+    this.mouth = lerp(this.mouth, this.speech, ease(dt, 0.035));
+    const chat = this.mouth * 0.45,
       doze = hab.sleepy * 0.18 * (1 - this.wake) * (1 + 0.4 * Math.sin(this.time * 1.25));
     this.morph('jawOpen', Math.max(0, chat, doze, this.startle * 0.3) * still);
   }
   private brow = 0;
+  private mouth = 0;
 }
 
 function segment(p: Vector3, a: Vector3, b: Vector3) {

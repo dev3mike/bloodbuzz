@@ -47,7 +47,7 @@ const KEYS: Record<Device, { drink: string; dash: string; help: [string, string]
 const CREDITS = `<h2>Credits</h2>
 <p><b>Dog</b><br>Based on <a href="https://sketchfab.com/3d-models/sleeping-dog-01-91e169740c91489bbd9cec755c4fdcca" target="_blank" rel="noopener">Sleeping dog 01</a> by thuberchs, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Cut out, simplified and retextured.</p>
 <p><b>Cat</b><br>Based on <a href="https://sketchfab.com/3d-models/3d-modelling-my-cat-fripouille-0ab14bf98e754f8d90fe1bf1c84ca66c" target="_blank" rel="noopener">3d modelling my cat: Fripouille</a> by guillaume bolis, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. New skeleton, pose and movement.</p>
-<p><b>People</b><br>Made with MakeHuman and its community packs, CC0.</p><p><b>Surfaces</b><br>Poly Haven, CC0.</p><p><b>Built with</b><br>three.js and three-mesh-bvh, MIT licence.</p>`;
+<p><b>People</b><br>Made with MakeHuman and its community packs, CC0.</p><p><b>Surfaces</b><br>Poly Haven, CC0.</p><p><b>Voices</b><br>Generated with Qwen3-TTS.</p><p><b>Built with</b><br>three.js and three-mesh-bvh, MIT licence.</p>`;
 
 export interface Marker {
   x: number;

@@ -48,7 +48,7 @@ node tools/shot.mjs /tmp/out tools/strikes.js  # checks that every slap lands
 | `src/app.ts` | Game loop |
 | `src/sim` | Game rules, independent of rendering |
 | `src/world` | Room, people and pets |
-| `src/assets` | Packed models and textures: `full`, and `small` for phones |
+| `src/assets` | Packed models and textures (`full`, and `small` for phones) and recorded voices |
 | `src/render` | Shaders, effects and post-processing |
 | `src/audio`, `src/input`, `src/ui` | Sound, controls and interface |
 | `art/blender` | Blender scripts that generate the models |
