@@ -50,6 +50,7 @@ export interface HostPose {
   suspicion: number;
   /** Where the host is looking for the insect. */
   attention: Vector3;
+  asleep: boolean;
   strike: StrikePose | null;
 }
 export interface StrikePose {
@@ -77,6 +78,14 @@ export interface HostBody {
   canReach(p: Vector3): boolean;
   /** Centre of the hand or paw that is striking. */
   striker(out: Vector3): Vector3;
+  /** Moves the whole body. Only the cat can. */
+  moveTo?(place: Place): void;
+}
+
+export interface Place {
+  pos: Vector3;
+  /** Turn about the vertical axis, in radians. */
+  turn: number;
 }
 
 export interface World {
@@ -87,6 +96,14 @@ export interface World {
   readonly exitNormal: Vector3;
   readonly exitRadius: number;
   readonly zapper: Vector3;
+  /** Nozzle of the bug spray machine. */
+  readonly sprayer: Vector3;
+  /** Hub of the fan, and the middle of its swing. */
+  readonly fan: Place;
+  /** Places to hover over water. */
+  readonly pools: readonly Vector3[];
+  /** Places where the cat can sit. The first is its home. */
+  readonly perches: readonly Place[];
   /** Distance to the nearest solid surface, capped at `limit`. */
   clearance(p: Vector3, limit: number): number;
   collide(p: Vector3, radius: number): boolean;
@@ -94,6 +111,7 @@ export interface World {
   trace(p: Vector3, dir: Vector3, limit: number): number;
 }
 
+export type Cause = 'swat' | 'zap' | 'cat' | 'spray' | 'fan' | 'late' | 'hunger';
 export type SimEvent =
   | { type: 'entered' }
   | { type: 'landed'; host: HostId; zone: Zone }
@@ -111,11 +129,23 @@ export type SimEvent =
   | { type: 'thrill'; kind: Thrill; chain: number; points: number }
   | { type: 'dash' }
   | { type: 'bump'; speed: number }
-  | { type: 'level'; level: number }
+  | { type: 'stage'; stage: number }
   | { type: 'enough' }
   | { type: 'notyet'; need: number }
+  | { type: 'tasted'; host: HostId; left: number }
+  | { type: 'served'; left: number }
+  | { type: 'laid'; pool: number; left: number }
+  | { type: 'dry'; need: number }
+  | { type: 'stir'; host: HostId }
+  | { type: 'woke'; host: HostId }
+  | { type: 'dozed' }
+  | { type: 'beep' }
+  | { type: 'spray' }
+  | { type: 'prowl'; point: Vector3; near: boolean }
+  | { type: 'hurry'; left: number }
+  | { type: 'hour'; hour: number }
   | { type: 'sneeze' }
-  | { type: 'died'; cause: 'swat' | 'zap' | 'cat'; lives: number }
+  | { type: 'died'; cause: Cause; lives: number }
   | { type: 'respawn' }
   | { type: 'won' }
   | { type: 'lost' };

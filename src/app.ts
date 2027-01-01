@@ -1,14 +1,23 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { reactions, recordings, talks, type Line, type Mood as LineMood } from './audio/dialogue';
+import {
+  reactions,
+  recordings,
+  talks,
+  type Line,
+  type Occasion,
+  type Mood as LineMood,
+} from './audio/dialogue';
 import { Sound } from './audio/sound';
 import { Controls, type Settings } from './input/input';
 import { InsectView } from './render/insect';
 import { biteUniforms as B } from './render/skin';
 import { QUALITIES, Stage } from './render/stage';
+import { Progress } from './progress';
 import { Game } from './sim/game';
+import { LEVELS, type Level, type Light, type Rules } from './sim/levels';
 import { clamp, ease, lerp, smoothstep } from './sim/math';
-import { BITE, FLIGHT, HOSTS, LEVELS } from './sim/tuning';
-import type { Anchor, HostId, Input, SimEvent } from './sim/types';
+import { BITE, FLIGHT, HOSTS, STAGES, ZONES } from './sim/tuning';
+import type { Anchor, Cause, HostId, Input, SimEvent, Zone } from './sim/types';
 import { UI, type Marker } from './ui/ui';
 import { WINDOW, layout, v3 } from './world/room';
 import { LivingRoom } from './world/scene';
@@ -22,7 +31,35 @@ const STEP = 1 / 60,
   /** Rising notes for a growing chain, in semitones. */
   SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19],
   q = new Quaternion();
-const ENDS = { swat: 'Flattened', zap: 'Crisp', cat: 'Caught by the cat' };
+const ENDS: Record<Cause, string> = {
+  swat: 'Flattened',
+  zap: 'Crisp',
+  cat: 'Caught by the cat',
+  spray: 'Sprayed',
+  fan: 'Through the fan',
+  late: 'Shut in',
+  hunger: 'Starved',
+};
+/** Where on the body to point for each kind of skin. */
+const BONES: Partial<Record<Zone, string>> = {
+  leg: 'calf_l',
+  foot: 'foot_l',
+  hand: 'hand_l',
+  neck: 'neck_01',
+};
+/** What changed, in a few words. */
+const news = (r: Rules) =>
+  r.prowl
+    ? 'Lights out. The cat is up'
+    : r.asleep
+      ? 'Lights out'
+      : r.fan && r.spray
+        ? 'Morning, with fan and spray'
+        : r.fan
+          ? 'Somebody turned the fan on'
+          : r.spray
+            ? 'Dad turned on the bug spray'
+            : 'A quiet evening';
 type Mode = 'loading' | 'start' | 'play' | 'pause' | 'end';
 
 /** Game loop: steps the simulation, then updates graphics, sound and UI. */
@@ -41,7 +78,9 @@ export class App {
   readonly sound = new Sound();
   readonly controls = new Controls(this.stage.canvas, this.settings);
   readonly ui: UI;
+  readonly progress = new Progress();
   game!: Game;
+  level: Level = LEVELS[0];
   mode: Mode = 'loading';
   /** Replaces player input in automated runs. */
   pilot: ((g: Game) => Input) | null = null;
@@ -66,7 +105,7 @@ export class App {
   private freePitch = 0;
   private fov = 78;
   private endWait = 0;
-  private lastCause: keyof typeof ENDS = 'swat';
+  private lastCause: Cause = 'swat';
   private fall = 0;
   private flow = 0;
   private readonly standQ = new Quaternion();
@@ -78,21 +117,28 @@ export class App {
   private readonly welts: Anchor[] = [];
   /** Rest of the current conversation. */
   private talk: Line[] = [];
-  private talksLeft: Line[][] = [];
+  private readonly talksLeft = new Map<Occasion, Line[][]>();
+  private snoreWait = 0;
+  /** Level whose light is being loaded for the menu or the next flight. */
+  private wanted: Level | null = null;
   private chatWait = 0;
   private quiet = 0;
   private taughtBeat = false;
   private seenFirst = false;
+  /** Who struck last. */
+  private striker: HostId | null = null;
   private frames: number[] = [];
   private settleFrames = 0;
 
   constructor() {
     this.ui = new UI(
       this.settings,
+      this.progress,
       {
-        play: () => this.play(),
+        play: l => void this.fly(l),
+        preview: l => void this.preview(l),
         resume: () => this.resume(),
-        restart: () => this.play(),
+        restart: () => void this.fly(this.level),
         quit: () => this.toStart(),
         pause: () => this.pause(),
         settings: () => this.apply(),
@@ -128,7 +174,7 @@ export class App {
   }
 
   async start() {
-    await this.room.load(this.controls.device === 'touch', p => this.ui.progress(p));
+    await this.room.load(this.controls.device === 'touch', p => this.ui.loading(p));
     this.insect.environment = this.room.environment;
     this.newGame();
     const want =
@@ -162,7 +208,7 @@ export class App {
 
   // Modes
   private newGame() {
-    this.game = new Game(this.room.world, (Date.now() & 0xffff) + 1);
+    this.game = new Game(this.room.world, (Date.now() & 0xffff) + 1, this.level);
     this.game.minds.forEach(x => (x.pose.strike = null));
     this.from.copy(this.game.flight.pos);
     this.fromYaw = this.game.flight.yaw;
@@ -184,7 +230,8 @@ export class App {
     this.seenFirst = false;
     this.sound.hush();
     this.talk = [];
-    this.talksLeft = [...talks].sort(() => Math.random() - 0.5);
+    this.talksLeft.clear();
+    this.snoreWait = 2;
     this.chatWait = 1.5;
     this.quiet = 0;
   }
@@ -197,10 +244,49 @@ export class App {
     this.ui.show('start');
     this.fade = 0;
   }
-  play() {
+  /** Every light a level can show. */
+  private lights(l: Level) {
+    const rules = l.hours ?? [l.rules],
+      set = new Set<Light>(rules.map(r => r.light));
+    // Somebody who wakes turns the lamps on.
+    if (rules.some(r => r.asleep)) set.add('evening');
+    return Promise.all([...set].map(x => this.room.prepare(x)));
+  }
+  /** Shows a level behind the menu. */
+  private async preview(l: Level) {
+    this.wanted = l;
+    await this.lights(l).catch(e => console.warn('The light could not be loaded', e));
+    if (this.wanted !== l || this.mode === 'play' || this.mode === 'pause') return;
+    this.level = l;
+    this.mode = 'start';
+    this.newGame();
+  }
+  /** Starts a level as soon as its light is ready. */
+  private async fly(l: Level) {
+    // Sound and mouse capture need the click that led here.
+    this.sound.start();
+    this.controls.capture();
+    this.wanted = l;
+    this.ui.wait(true);
+    try {
+      await this.lights(l);
+    } catch (e) {
+      console.warn('The light could not be loaded', e);
+      document.exitPointerLock?.();
+      if (this.wanted === l) {
+        this.ui.brief(l);
+        this.ui.retry();
+      }
+      return;
+    }
+    if (this.wanted === l) this.play(l);
+  }
+  play(level = this.level) {
+    this.level = level;
+    this.wanted = null;
     this.sound.start();
     this.sound.setVolume(this.settings.volume);
-    this.sound.places(this.room.world.zapper, WINDOW, v3(layout.tv.pos));
+    this.sound.places(this.room.world.zapper, WINDOW, v3(layout.tv.pos), this.room.world.fan.pos);
     this.newGame();
     this.ui.clear();
     this.ui.show('play');
@@ -210,6 +296,7 @@ export class App {
     this.controls.capture();
     this.fade = 0;
     this.ui.hint('In through the tear');
+    this.ui.big(level.name);
   }
   pause() {
     if (this.mode !== 'play' || this.pilot) return;
@@ -275,8 +362,10 @@ export class App {
     if (this.mode === 'start') {
       for (const h of this.game.minds) {
         h.pose.attention.set(0.9, 0.9, 2.6);
+        h.pose.asleep = h.asleep;
         h.body.update(dt, h.pose);
       }
+      this.game.fan.step(dt);
       this.fade = lerp(this.fade, 1, ease(dt, 0.7));
       this.titleCamera(this.clock);
       this.stage.look.fade = this.fade;
@@ -353,7 +442,7 @@ export class App {
       this.lead.set(0.15, 0.12, 1).multiplyScalar(1.5 * (1 - Math.exp(-g.phaseTime * 0.9)));
       this.eye.add(this.lead);
     } else this.lead.set(0, 0, 0);
-    if (g.phase === 'down' || g.phase === 'lost') {
+    if (g.phase === 'down' || (g.phase === 'lost' && this.lastCause !== 'late')) {
       this.fall = Math.min(1.2, this.fall + dt * (0.4 + this.fall * 5));
       this.eye.y = Math.max(0.05, this.eye.y - this.fall ** 2 * 0.7);
     } else this.fall = 0;
@@ -514,6 +603,7 @@ export class App {
     look.hurt = this.hurt;
     look.blood = this.glass;
     look.zap = g.zapPull;
+    look.fumes = lerp(look.fumes, g.fumes, ease(dt, 0.15));
     if (this.mode !== 'start') {
       const gone =
         g.phase === 'down'
@@ -526,7 +616,10 @@ export class App {
       this.fade = lerp(this.fade, 1 - gone, ease(dt, g.phase === 'entering' ? 0.6 : 0.1));
       look.fade = this.fade;
     }
-    this.room.update(dt, g.zapPull);
+    this.room.update(dt, g);
+    const { legs, key } = this.room.mood;
+    this.insect.light(legs.color, legs.power);
+    if (this.insect.environment !== this.room.environment) this.insect.environment = this.room.environment;
     const speed = g.flight.vel.length();
     if (this.mode === 'play')
       this.sound.update(this.stage.camera, {
@@ -538,8 +631,11 @@ export class App {
         danger,
         zap: g.zapPull,
         slow: g.slow > 0,
+        wind: g.wind,
+        fan: g.fan.on,
+        day: this.room.mood.day > 0,
       });
-    this.insect.update(dt, this.stage.camera, this.room.lampAt, this.ground && feeding ? this.world : null, {
+    this.insect.update(dt, this.stage.camera, key.pos, this.ground && feeding ? this.world : null, {
       planted: feeding ? 1 : 0,
       pierced: feeding && bite!.pierced ? 1 : 0,
       drinking,
@@ -573,7 +669,7 @@ export class App {
   /** Family small talk, until somebody notices the insect. */
   private converse(dt: number) {
     const g = this.game,
-      calm = !g.strike && g.minds.every(x => x.id === 'cat' || x.mood === 'relaxed');
+      calm = !g.strike && !g.rules.asleep && g.minds.every(x => x.id === 'cat' || x.mood === 'relaxed');
     if (!calm || g.phase === 'entering' || g.phase === 'down' || g.over) {
       this.talk.length = 0;
       return;
@@ -586,12 +682,25 @@ export class App {
     }
     this.chatWait -= dt;
     if (this.chatWait > 0) return;
-    // Grandpa sleeps until he is bitten.
-    const awake = this.talksLeft.findIndex(
-      t => g.mind('grandpa').bites > 0 || t.every(l => l.host !== 'grandpa'),
+    const occasion: Occasion = g.rules.fan ? 'fan' : g.light === 'morning' ? 'morning' : 'chat',
+      left = this.talksLeft.get(occasion) ?? talks(occasion).sort(() => Math.random() - 0.5);
+    this.talksLeft.set(occasion, left);
+    // In the evening, Grandpa naps until he is bitten.
+    const next = left.findIndex(
+      t => occasion !== 'chat' || g.mind('grandpa').bites > 0 || t.every(l => l.host !== 'grandpa'),
     );
-    if (awake >= 0) this.talk = [...this.talksLeft.splice(awake, 1)[0]];
+    if (next >= 0) this.talk = [...left.splice(next, 1)[0]];
     else this.chatWait = 5;
+  }
+  /** Grandpa and Dad snore in turn while they sleep. */
+  private snore(dt: number) {
+    const g = this.game;
+    if (!g.mind('grandpa').asleep || g.phase === 'entering' || g.over) return;
+    this.snoreWait -= dt;
+    if (this.snoreWait > 0) return;
+    this.snoreWait = 3.4 + Math.random();
+    const who = Math.random() < 0.65 ? 'grandpa' : 'dad';
+    this.sound.snore(g.mind(who).body.head(a), who === 'grandpa' ? 1 : 1.3);
   }
   private on(e: SimEvent) {
     const g = this.game,
@@ -599,6 +708,7 @@ export class App {
       s = this.sound;
     switch (e.type) {
       case 'entered':
+        ui.hint(g.level.goal.kind === 'nest' ? 'Blood first, then water' : '');
         break;
       case 'landed':
         this.touchDown();
@@ -636,14 +746,14 @@ export class App {
           if (this.welts.length > 8) this.welts.shift();
         }
         if (e.first) {
-          ui.big('First blood', LEVELS[g.level].name);
+          ui.big('First blood', STAGES[g.stage].name);
           s.chime([0, 7, 12]);
         }
-        if (e.host !== 'dog' && !g.strike)
+        if (e.host !== 'dog' && !g.strike && !g.mind(e.host).asleep)
           this.react(e.host, e.first && e.host === 'grandpa' ? 'wake' : 'bitten', true);
-        if (!g.canLeave && !this.seenFirst) {
+        if (!g.canLeave && !this.seenFirst && g.level.goal.kind === 'drink') {
           this.seenFirst = true;
-          ui.hint(`${BITE.need} mg is enough to go home on`);
+          ui.hint(`${g.level.need} mg is enough to go home on`);
         }
         break;
       case 'shrugged':
@@ -662,6 +772,7 @@ export class App {
         this.controls.rumble(0.8, 120);
         break;
       case 'slap':
+        this.striker = e.striker;
         s.slap(e.point, e.hit);
         this.shake = 1.2;
         this.controls.rumble(1, 160);
@@ -685,10 +796,11 @@ export class App {
       case 'bump':
         s.bump(e.speed);
         break;
-      case 'level':
-        if (g.bites > 0) {
-          ui.big(LEVELS[e.level].name);
-          s.chime([4 + e.level * 2, 9 + e.level * 2], 0.06);
+      case 'stage':
+        // Goals have their own titles.
+        if (g.bites > 0 && g.level.goal.kind === 'drink') {
+          ui.big(STAGES[e.stage].name);
+          s.chime([4 + e.stage * 2, 9 + e.stage * 2], 0.06);
         }
         break;
       case 'enough':
@@ -696,7 +808,73 @@ export class App {
         s.chime([7, 12, 16], 0.06);
         break;
       case 'notyet':
-        ui.hint(`Not yet. ${e.need.toFixed(1)} mg more`);
+        ui.hint(
+          g.level.goal.kind === 'last'
+            ? 'No way out tonight'
+            : e.need > 0
+              ? `Not yet. ${e.need.toFixed(1)} mg more`
+              : {
+                  taste: 'Not yet. Somebody is left to taste',
+                  menu: 'Not yet. You crave more',
+                  nest: 'Not yet. Lay your eggs first',
+                  drink: '',
+                }[g.level.goal.kind],
+        );
+        break;
+      case 'tasted':
+        ui.big(HOSTS[e.host].name, e.left ? `${e.left} to go` : 'That was all of them');
+        s.chime([7, 11, 14], 0.07);
+        break;
+      case 'served':
+        ui.big(
+          ZONES[g.bite?.hit.zone ?? 'body'].label,
+          g.order ? `Next: ${g.order.text}` : 'The menu is complete',
+        );
+        s.chime([7, 12, 19], 0.07);
+        break;
+      case 'laid':
+        ui.big('Eggs laid', e.left ? `${e.left} ${e.left === 1 ? 'glass' : 'glasses'} to go` : 'Now get out');
+        s.drop();
+        break;
+      case 'dry':
+        ui.hint(`Water! Come back with ${e.need.toFixed(1)} mg more blood`);
+        break;
+      case 'stir':
+        ui.hint(`${HOSTS[e.host].name} stirs. Stop now, or risk it`);
+        this.react(e.host, 'stir', true);
+        break;
+      case 'woke':
+        s.click(this.room.mood.key.pos);
+        ui.big('Lamps on', `${HOSTS[e.host].name} is awake`);
+        this.react(e.host, 'woke', true);
+        break;
+      case 'dozed':
+        s.click(this.room.mood.key.pos);
+        ui.hint('They doze off again');
+        break;
+      case 'beep':
+        s.beep(this.room.world.sprayer);
+        ui.hint('It beeps. Be somewhere else');
+        break;
+      case 'spray':
+        s.spray(this.room.world.sprayer);
+        ui.hint('');
+        if (Math.random() < 0.3)
+          this.react((['grandpa', 'teen', 'dad', 'mom'] as const)[Math.floor(Math.random() * 4)], 'spray');
+        break;
+      case 'prowl':
+        s.paws(e.point);
+        ui.hint(e.near ? 'The cat is beside you. Look at it' : 'The cat has moved');
+        break;
+      case 'hurry':
+        ui.big(`${e.left} seconds`, 'The window is closing');
+        this.say('mom', 'hurry', e.left > 15 ? 0 : 1);
+        break;
+      case 'hour':
+        ui.big(`Hour ${e.hour + 1}`, news(g.rules));
+        s.chime([0, 7], 0.09, 0.4);
+        if (!g.rules.asleep !== !g.level.hours![(e.hour - 1) % g.level.hours!.length].asleep)
+          s.click(this.room.mood.key.pos);
         break;
       case 'sneeze':
         s.sneeze(this.room.dog.head(a));
@@ -708,6 +886,8 @@ export class App {
         this.shake = 2;
         this.controls.rumble(1, 400);
         if (e.cause === 'zap') s.zapped();
+        if (e.cause === 'fan') s.slap(g.flight.pos.clone(), true);
+        if (e.cause === 'swat' && this.striker) this.react(this.striker, 'got', true);
         ui.hint('');
         ui.big(ENDS[e.cause], e.lives ? `${e.lives} ${e.lives === 1 ? 'life' : 'lives'} left` : '');
         break;
@@ -725,6 +905,13 @@ export class App {
         break;
     }
   }
+  /** Says one particular line, whatever else is going on. */
+  private say(host: HostId, mood: LineMood, index: number) {
+    const line = reactions(mood, host)[index];
+    this.talk.length = 0;
+    this.sound.hush();
+    this.quiet = this.speak(line) + 1;
+  }
   private get touch() {
     return this.controls.device === 'touch';
   }
@@ -741,6 +928,7 @@ export class App {
       sip: 'On the beat',
       bite: 'Fresh blood',
       wing: 'By a wing',
+      ride: 'Riding the wind',
     };
     this.ui.float(`${words[e.kind]}  +${e.points}`, 'small');
     this.ui.cheer();
@@ -750,12 +938,43 @@ export class App {
   private words(dt: number) {
     this.quiet = Math.max(0, this.quiet - dt);
     this.converse(dt);
-    if (this.game.phase === 'flying' && this.game.bites === 0 && !this.game.strike)
-      this.ui.hint(this.lesson());
-    if (this.game.zapPull > 0.12 && this.game.phase === 'flying') this.ui.hint('Do not look at the light');
+    this.snore(dt);
+    const g = this.game,
+      ui = this.ui;
+    if (g.over || g.strike) return;
+    if (g.phase === 'flying' && g.level.lesson && g.bites === 0) ui.hint(this.lesson());
+    if (g.zapPull > 0.12 && g.phase === 'flying') ui.hint('Do not look at the light');
+    if (g.fumes > 0.25) ui.hint('Spray! Get out of the cloud');
+    else if (g.level.goal.kind === 'last' && g.blood < 1 && g.phase === 'flying')
+      ui.hint('Starving. Drink now');
+    else if (g.brood > 0) ui.hint('Hold still');
   }
 
   // Interface
+  /** Where to go next. */
+  private guide(): { at: Vector3; label: string } | null {
+    const g = this.game,
+      goal = g.level.goal,
+      here = g.flight.pos,
+      body = (h: HostId) => this.room.people.get(h)!;
+    if (g.canLeave) return { at: WINDOW, label: 'Way out' };
+    if (g.order) {
+      const { host, zones, text } = g.order;
+      return { at: body(host).bones[BONES[zones[0]] ?? 'head'].getWorldPosition(b), label: text };
+    }
+    if (goal.kind === 'nest' && g.blood >= goal.cost) {
+      const left = this.room.world.pools.filter((_, i) => !g.laid.has(i));
+      left.sort((x, y) => x.distanceTo(here) - y.distanceTo(here));
+      return left.length ? { at: left[0], label: 'Water' } : null;
+    }
+    if (goal.kind === 'taste' && !g.target) {
+      const next = goal.hosts.find(h => !g.victims.has(h));
+      if (next && g.bites) return { at: body(next).head(b), label: HOSTS[next].name };
+    }
+    if (g.bites === 0 && !g.target)
+      return { at: body('grandpa').bones.lowerarm_l.getWorldPosition(b), label: 'Warm skin' };
+    return null;
+  }
   private updateUI(dt: number) {
     const g = this.game,
       k = this.stage.camera,
@@ -789,11 +1008,8 @@ export class App {
       };
     };
     if (g.phase === 'flying' && !g.strike) {
-      if (g.canLeave) marker = pin(WINDOW, 'Way out');
-      else if (g.bites === 0 && !g.target) {
-        const p = this.room.people.get('grandpa')!;
-        marker = pin(p.bones.lowerarm_l.getWorldPosition(b), 'Warm skin');
-      }
+      const way = this.guide();
+      if (way) marker = pin(way.at, way.label);
     }
     if (g.phase === 'flying' && g.target) aim = pin(g.target.point, '');
     const feeding = g.phase === 'feeding' || g.phase === 'landing';

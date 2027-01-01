@@ -29,9 +29,13 @@ Then run:
 ```bash
 tools/people.sh
 tools/pets.sh
-blender -b --python-exit-code 1 -P art/blender/room.py -- bake 400
+blender -b --python-exit-code 1 -P art/blender/room.py -- bake 500
+blender -b --python-exit-code 1 -P art/blender/room.py -- bake 500 both night
+blender -b --python-exit-code 1 -P art/blender/room.py -- bake 500 both morning
 node tools/pack.mjs
 ```
+
+The light is baked once for each time of day.
 
 The voices are separate. After changing `src/audio/lines.json`, record them again with Python, `qwen_tts` and ffmpeg. Everything runs locally:
 

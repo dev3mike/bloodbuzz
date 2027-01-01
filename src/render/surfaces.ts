@@ -56,7 +56,10 @@ const LIGHTMAP: [string, string] = [
 ];
 
 export const time: IUniform<number> = { value: 0 };
-export const tvGlow: IUniform<number> = { value: 1 };
+/** Lamps, 0 off to 1 on. */
+export const lampGlow: IUniform<number> = { value: 1 };
+/** Brightness of a lampshade that is off. */
+export const shadeLight: IUniform<number> = { value: 0 };
 
 export function dressRoom(room: Group, tex: Record<string, Texture>, light: Record<string, Texture>) {
   const made = new Map<string, Material>();
@@ -80,7 +83,18 @@ export function dressRoom(room: Group, tex: Record<string, Texture>, light: Reco
 
 function make(name: string, light: Texture, tex: Record<string, Texture>): Material {
   if (name === 'glow')
-    return Object.assign(new MeshBasicMaterial({ vertexColors: true }), { name, color: new Color(5, 5, 5) });
+    return patch(
+      Object.assign(new MeshBasicMaterial({ vertexColors: true }), { name, color: new Color(5, 5, 5) }),
+      'room-glow',
+      {
+        uniforms: { uLamps: lampGlow },
+        fragmentPars: 'uniform float uLamps;',
+        // Lamps are warm. The zapper and the console stay on.
+        after: {
+          color_fragment: 'diffuseColor.rgb *= mix( max( uLamps, 0.02 ), 1.0, step( vColor.r, vColor.b ) );',
+        },
+      },
+    );
   if (name === 'shade') return shade();
   if (name === 'screen') return screen();
   if (name === 'glass')
@@ -155,8 +169,9 @@ function shade() {
   return Object.assign(
     new ShaderMaterial({
       side: DoubleSide,
+      uniforms: { uLamps: lampGlow, uShade: shadeLight },
       vertexShader: VERT,
-      fragmentShader: `varying vec2 vUv; varying vec3 vP; varying vec3 vN; varying vec3 vV;
+      fragmentShader: `uniform float uLamps, uShade; varying vec2 vUv; varying vec3 vP; varying vec3 vN; varying vec3 vV;
     void main(){
       float h = vP.x < 0.0 ? ( vP.y - 1.36 ) / 0.30 : ( vP.y - 0.73 ) / 0.175;
       float hot = exp( -pow( ( h - 0.45 ) * 1.9, 2.0 ) );
@@ -164,7 +179,8 @@ function shade() {
       vec2 w = vUv * 900.0;
       float fade = 1.0 - smoothstep( 0.3, 1.2, max( fwidth( w.x ), fwidth( w.y ) ) );
       float weave = 1.0 + fade * 0.16 * ( sin( w.x * 2.0 ) * sin( w.y * 2.0 ) );
-      gl_FragColor = vec4( vec3( 1.0, 0.60, 0.27 ) * ( 0.30 + 1.15 * hot ) * mix( 0.6, 1.0, rim ) * weave, 1.0 );
+      vec3 on = vec3( 1.0, 0.60, 0.27 ) * ( 0.30 + 1.15 * hot ), off = vec3( 0.85, 0.72, 0.55 ) * uShade;
+      gl_FragColor = vec4( mix( off, on, uLamps ) * mix( 0.6, 1.0, rim ) * weave, 1.0 );
       }
     `,
     }),
@@ -181,9 +197,9 @@ export const tvCut = (t: number) => {
 function screen() {
   return Object.assign(
     new ShaderMaterial({
-      uniforms: { uT: time, uL: tvGlow },
+      uniforms: { uT: time },
       vertexShader: VERT,
-      fragmentShader: `varying vec2 vUv; uniform float uT; uniform float uL;
+      fragmentShader: `varying vec2 vUv; uniform float uT;
     float h1( float n ){
       return fract( sin( n ) * 43758.5453 );
     } float ns( float x ){
@@ -233,7 +249,7 @@ function screen() {
       float px = 1.0 - smoothstep( 0.25, 0.8, max( e.x, e.y ) );
       vec2 g = fract( vUv * vec2( 640.0, 360.0 ) );
       vec3 sub = smoothstep( 0.0, 0.05, vec3( g.x, g.x - 0.333, g.x - 0.666 ) ) * smoothstep( 0.0, 0.05, vec3( 0.30 - g.x, 0.633 - g.x, 0.966 - g.x ) ) * smoothstep( 0.0, 0.1, g.y ) * smoothstep( 0.0, 0.1, 0.92 - g.y );
-      gl_FragColor = vec4( mix( c, c * sub * 3.2, px ) * 1.5 * uL, 1.0 ); }`,
+      gl_FragColor = vec4( mix( c, c * sub * 3.2, px ) * 1.5, 1.0 ); }`,
     }),
     { name: 'screen' },
   );

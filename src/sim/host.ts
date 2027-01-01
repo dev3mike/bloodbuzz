@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { HOSTS, STRIKE } from './tuning';
+import { HOSTS, SLEEP, STRIKE } from './tuning';
 import { clamp } from './math';
 import type { HostBody, HostId, HostPose, Mood } from './types';
 
@@ -12,13 +12,15 @@ export class HostMind {
   suspicion = 0;
   mood: Mood = 'relaxed';
   bites = 0;
+  asleep = false;
+  private stirred = false;
   private timer = 0;
   readonly pose: HostPose;
 
   constructor(body: HostBody) {
     this.id = body.id;
     this.body = body;
-    this.pose = { mood: 'relaxed', suspicion: 0, attention: new Vector3(), strike: null };
+    this.pose = { mood: 'relaxed', suspicion: 0, attention: new Vector3(), asleep: false, strike: null };
     body.head(this.pose.attention);
   }
 
@@ -39,7 +41,7 @@ export class HostMind {
     if (this.busy) return;
     if (distance < t.hearRange) {
       const close = 1 - distance / t.hearRange;
-      const alert = this.mood === 'searching' ? 1.8 : 1;
+      const alert = this.asleep ? SLEEP.hear : this.mood === 'searching' ? 1.8 : 1;
       this.suspicion = clamp(
         this.suspicion + t.hear * close * (0.35 + 0.65 * moving) * loud * alert * dt,
         0,
@@ -49,6 +51,23 @@ export class HostMind {
       const hidden = distance > 1.5 ? 1.8 : 1;
       this.suspicion = Math.max(0, this.suspicion - t.calm * hidden * dt);
     }
+  }
+
+  sleep() {
+    this.asleep = true;
+    this.mood = 'relaxed';
+    this.suspicion = 0;
+  }
+  /** Wakes up, either looking for the insect or unaware of it. */
+  wake(searching: boolean) {
+    this.asleep = false;
+    if (searching) this.endStrike();
+  }
+  /** True once each time a sleeper comes close to waking. */
+  stirs() {
+    const was = this.stirred;
+    this.stirred = this.asleep && this.suspicion > (was ? SLEEP.stir - 0.2 : SLEEP.stir);
+    return this.stirred && !was;
   }
 
   beginStrike() {
@@ -66,7 +85,8 @@ export class HostMind {
   think(dt: number, insect: Vector3): Mood | null {
     const old = this.mood;
     this.timer = Math.max(0, this.timer - dt);
-    if (this.mood === 'relaxed' && this.suspicion > 0.35) this.mood = 'suspicious';
+    if (this.asleep) this.mood = 'relaxed';
+    else if (this.mood === 'relaxed' && this.suspicion > 0.35) this.mood = 'suspicious';
     else if (this.mood === 'suspicious' && this.suspicion < 0.2) this.mood = 'relaxed';
     else if (this.mood === 'searching' && this.timer === 0) {
       this.mood = 'settling';
@@ -77,6 +97,7 @@ export class HostMind {
     }
     this.pose.mood = this.mood;
     this.pose.suspicion = this.suspicion;
+    this.pose.asleep = this.asleep;
     this.pose.attention.copy(insect);
     return this.mood === old ? null : this.mood;
   }

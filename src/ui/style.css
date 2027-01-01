@@ -191,12 +191,12 @@ a {
   margin-left: 5px;
   color: var(--soft);
 }
-.level {
+.stage {
   margin-top: 9px;
   font-size: 14px;
   letter-spacing: 0.14em;
 }
-.enough .level {
+.enough .stage {
   color: var(--warm);
 }
 .lives {
@@ -209,6 +209,29 @@ a {
   width: 20px;
   border-radius: 2px;
   background: var(--ink);
+}
+.goal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 12px;
+  font-size: 15px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.goal:empty {
+  display: none;
+}
+.goal .done {
+  color: var(--soft);
+  text-decoration: line-through;
+}
+.goal .time {
+  font-size: 22px;
+}
+.goal .late {
+  color: #ff8a70;
+  font-weight: 600;
 }
 .ear {
   position: absolute;
@@ -513,6 +536,115 @@ h2 {
   color: var(--warm);
   font-size: 16px;
 }
+h3 {
+  grid-column: 1 / -1;
+  margin: 14px 0 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--soft);
+}
+h3:first-child {
+  margin-top: 0;
+}
+.chapter {
+  margin: 0 0 6px;
+  color: var(--warm);
+  font-size: 16px;
+}
+.card.wide {
+  width: min(760px, 100%);
+}
+.levels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+.tile {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 9px;
+  align-items: center;
+  padding: 13px 15px;
+  text-align: left;
+  border-radius: 12px;
+  background: rgba(40, 18, 13, 0.72);
+  transition: background 0.2s;
+}
+.tile b {
+  grid-column: 1 / -1;
+  font-size: 17px;
+  font-weight: 500;
+}
+.tile small {
+  font-size: 13px;
+  color: var(--soft);
+  text-align: right;
+  grid-column: 2;
+  font-variant-numeric: tabular-nums;
+}
+.tile:enabled:hover {
+  background: rgba(84, 36, 25, 0.86);
+}
+.tile:disabled {
+  cursor: default;
+  background: rgba(20, 9, 7, 0.55);
+}
+.tile:disabled b {
+  color: var(--soft);
+}
+/* A drop of blood stands for a star. */
+.stars {
+  display: inline-flex;
+  gap: 7px;
+  padding: 2px;
+}
+.stars i,
+.goals i {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 0 50% 50% 50%;
+  transform: rotate(45deg);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 240, 224, 0.5);
+}
+.stars .won,
+.goals .won i {
+  background: var(--blood);
+  box-shadow: none;
+}
+.goals {
+  list-style: none;
+  margin: 0 0 26px;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  font-size: 16px;
+}
+.goals li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--soft);
+}
+.goals .won {
+  color: var(--ink);
+}
+.goals .fresh i {
+  animation: drop 0.6s 0.35s cubic-bezier(0.2, 1.6, 0.4, 1) backwards;
+}
+@keyframes drop {
+  from {
+    transform: translateY(-26px) rotate(45deg) scale(1.7);
+    opacity: 0;
+  }
+}
+.score + .goals {
+  margin-top: 20px;
+}
+.main:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .credits p {
   font-size: 15px;
   line-height: 1.5;
@@ -730,6 +862,10 @@ h2 {
   width: 50vw;
   font-size: 15px;
 }
+[data-device='touch'] .goal {
+  max-width: 44vw;
+  font-size: 14px;
+}
 [data-device='touch'] .ear {
   bottom: 10px;
 }
@@ -764,6 +900,22 @@ h2 {
   .row {
     margin-top: 10px;
   }
+  .goals {
+    gap: 5px;
+    margin-bottom: 14px;
+    font-size: 14px;
+  }
+  .score span {
+    font-size: 40px;
+  }
+  h2 {
+    font-size: 28px;
+    margin-bottom: 8px;
+  }
+  .tile {
+    padding: 9px 13px;
+    gap: 5px;
+  }
   .main {
     padding: 10px 28px;
   }
@@ -779,6 +931,7 @@ h2 {
   .mark i,
   .title.on b,
   .chain.pop b,
+  .goals .fresh i,
   #touch .t-dash {
     animation: none;
   }

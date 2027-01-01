@@ -167,6 +167,8 @@ export class Human extends SkinnedBody {
   private lookYaw = 0;
   private lookPitch = 0;
   private wake = 0;
+  /** 0 awake to 1 asleep. */
+  private sleep = 0;
   private startle = 0;
   private lean = 0;
   private cross = 0;
@@ -256,7 +258,8 @@ export class Human extends SkinnedBody {
       hab = this.habit,
       mood = pose.mood;
     // Breathing and weight shifts.
-    const breath = Math.sin(t * (hab.sleepy > 0.3 ? 1.25 : 1.6));
+    this.sleep = lerp(this.sleep, pose.asleep ? 1 : 0, ease(dt, pose.asleep ? 1.2 : 0.2));
+    const breath = Math.sin(t * (hab.sleepy > 0.3 || pose.asleep ? 1.25 : 1.6)) * (1 + 0.9 * this.sleep);
     b.spine_02.quaternion.multiply(q.setFromAxisAngle(X, -0.011 * breath));
     b.spine_03.quaternion.multiply(q.setFromAxisAngle(X, -0.014 * breath));
     b.pelvis.quaternion.multiply(
@@ -274,6 +277,7 @@ export class Human extends SkinnedBody {
             q.setFromAxisAngle(
               X,
               0.16 *
+                (1 - this.sleep) *
                 Math.sin(t * k + (s === 'l' ? 0 : 1.7)) *
                 smoothstep(-0.3, 0.6, Math.sin(t * 0.7 + (s === 'l' ? 0 : 2))),
             ),
@@ -310,6 +314,8 @@ export class Human extends SkinnedBody {
     } else {
       yaw = 0.12 * this.habit.look * Math.sin(this.time * 0.23) + 0.05 * Math.sin(this.time * 0.61);
       pitch = 0.02 * Math.sin(this.time * 0.4);
+      yaw += this.sleep * 0.3 * (this.id.length % 2 ? 1 : -1);
+      pitch -= this.sleep * 0.38;
     }
     // Keep a bitten head almost still, since the insect is standing on it.
     const calm = this.bitten ? 1.6 : 0.28;
@@ -477,6 +483,7 @@ export class Human extends SkinnedBody {
     const lid = Math.max(
       this.blinkT < 1 ? Math.sin(this.blinkT * Math.PI) : 0,
       hab.sleepy * (1 - this.wake),
+      this.sleep,
       tight * 0.8,
     );
     if (!this.bitten) {
@@ -496,7 +503,8 @@ export class Human extends SkinnedBody {
     this.morph('mouthFrownRight', this.brow * 0.5 * still);
     this.mouth = lerp(this.mouth, this.speech, ease(dt, 0.035));
     const chat = this.mouth * 0.45,
-      doze = hab.sleepy * 0.18 * (1 - this.wake) * (1 + 0.4 * Math.sin(this.time * 1.25));
+      doze =
+        Math.max(hab.sleepy, this.sleep) * 0.18 * (1 - this.wake) * (1 + 0.4 * Math.sin(this.time * 1.25));
     this.morph('jawOpen', Math.max(0, chat, doze, this.startle * 0.3) * still);
   }
   private brow = 0;

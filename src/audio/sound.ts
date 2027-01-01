@@ -158,8 +158,38 @@ export class Sound {
     this.crickets.connect(this.room);
     this.tv = this.panner(0.6, 1.3);
     this.tv.connect(this.room);
+    // Fan: a motor hum at the fan, and rushing air at the ears.
+    const air = c.createBufferSource(),
+      tone2 = c.createBiquadFilter(),
+      rush = c.createGain();
+    air.buffer = this.noise;
+    air.loop = true;
+    tone2.type = 'bandpass';
+    tone2.Q.value = 0.5;
+    rush.gain.value = 0;
+    air.connect(tone2).connect(rush).connect(this.room);
+    air.start();
+    this.breeze = { gain: rush, tone: tone2 };
+    const motor = c.createGain(),
+      at = this.panner(0.5, 1.3),
+      low = c.createBiquadFilter();
+    motor.gain.value = 0;
+    low.type = 'lowpass';
+    low.frequency.value = 480;
+    for (const f of [96, 193, 20]) {
+      const o = c.createOscillator();
+      o.type = f < 50 ? 'sine' : 'triangle';
+      o.frequency.value = f;
+      o.connect(low);
+      o.start();
+    }
+    air.connect(low);
+    low.connect(motor).connect(at).connect(this.room);
+    this.motor = { gain: motor, pan: at };
   }
   private crickets!: PannerNode;
+  private breeze!: { gain: GainNode; tone: BiquadFilterNode };
+  private motor!: { gain: GainNode; pan: PannerNode };
   private tv!: PannerNode;
   private nextChirp = 0;
   private nextMutter = 0;
@@ -180,11 +210,12 @@ export class Sound {
     this.volume = v;
     if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
   }
-  places(zapper: Vector3, window: Vector3, tv: Vector3) {
+  places(zapper: Vector3, window: Vector3, tv: Vector3, fan: Vector3) {
     if (!this.ctx) return;
     this.put(this.zap.pan, zapper);
     this.put(this.crickets, window);
     this.put(this.tv, tv);
+    this.put(this.motor.pan, fan);
   }
   suspend() {
     void this.ctx?.suspend();
@@ -202,6 +233,10 @@ export class Sound {
       danger: number;
       zap: number;
       slow: boolean;
+      /** Strength of the wind here, 0 to 1, and whether the fan runs. */
+      wind: number;
+      fan: boolean;
+      day: boolean;
     },
   ) {
     const c = this.ctx;
@@ -243,7 +278,11 @@ export class Sound {
     this.zap.gain.gain.setTargetAtTime(0.05 + 0.22 * s.zap, t, 0.08);
     this.tension.gain.gain.setTargetAtTime(0.1 * s.danger ** 2, t, 0.1);
     this.tension.osc.frequency.setTargetAtTime(52 + 24 * s.danger, t, 0.1);
-    if (t > this.nextChirp) {
+    this.breeze.gain.gain.setTargetAtTime(0.34 * s.wind * (1 - 0.8 * s.inside), t, 0.12);
+    this.breeze.tone.frequency.setTargetAtTime(420 + 500 * s.wind + 120 * Math.sin(t * 3.1), t, 0.1);
+    this.motor.gain.gain.setTargetAtTime(s.fan ? 0.05 : 0, t, 0.3);
+    if (t > this.nextChirp && s.day) this.birdsong(t);
+    else if (t > this.nextChirp) {
       this.nextChirp = t + 0.9 + Math.random() * 1.3;
       const n = 3 + Math.floor(Math.random() * 3),
         base = 4100 + Math.random() * 500;
@@ -253,6 +292,22 @@ export class Sound {
       this.nextMutter = t + 1.6 + Math.random() * 2.5;
       this.speak(130 + Math.random() * 60, 1, 0.13, 4 + Math.floor(Math.random() * 7), 0.035, this.tv, 900);
     }
+  }
+
+  private birdsong(t: number) {
+    this.nextChirp = t + 1.2 + Math.random() * 2.6;
+    const base = 2300 + Math.random() * 1500,
+      n = 2 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < n; i++)
+      this.tone(
+        base * (1 + 0.18 * Math.sin(i * 2.1)),
+        t + i * 0.13,
+        0.1,
+        0.035,
+        'sine',
+        this.crickets,
+        i % 2 ? 1.3 : 0.75,
+      );
   }
 
   private tone(
@@ -487,6 +542,58 @@ export class Sound {
     this.burst(t, 0.22, 0.3, 700, 1700, 1.2, n, 'bandpass', 0.18);
     this.burst(t + 0.27, 0.22, 1.5, 2600, 500, 0.6, n);
     this.tone(210, t + 0.27, 0.2, 0.4, 'sawtooth', n, 0.5);
+  }
+  /** Lamp switch. */
+  click(p: Vector3) {
+    if (!this.ctx) return;
+    const t = this.now,
+      n = this.at(p, 0.8, 0.7);
+    this.burst(t, 0.02, 1.1, 2600, 1800, 1.5, n);
+    this.burst(t + 0.05, 0.025, 0.7, 1900, 1200, 1.5, n);
+  }
+  snore(p: Vector3, deep: number) {
+    if (!this.ctx) return;
+    const t = this.now,
+      n = this.at(p, 0.4, 1.3);
+    for (let i = 0; i < 14; i++)
+      this.burst(
+        t + i * 0.07,
+        0.07,
+        0.34 * Math.sin(((i + 1) / 15) * Math.PI),
+        210 * deep,
+        150 * deep,
+        3.5,
+        n,
+      );
+    this.burst(t + 1.5, 0.9, 0.07, 900, 500, 0.8, n, 'bandpass', 0.4);
+  }
+  /** Warning of the bug spray machine. */
+  beep(p: Vector3) {
+    if (!this.ctx) return;
+    const n = this.at(p, 0.9, 0.7);
+    for (let i = 0; i < 3; i++) this.tone(1760, this.now + i * 0.3, 0.12, 0.2, 'square', n);
+  }
+  spray(p: Vector3) {
+    if (!this.ctx) return;
+    this.burst(this.now, 0.75, 0.8, 6800, 4200, 0.5, this.at(p, 0.8, 0.7), 'bandpass', 0.03);
+  }
+  /** A cat landing softly. */
+  paws(p: Vector3) {
+    if (!this.ctx) return;
+    const t = this.now,
+      n = this.at(p, 0.7, 0.8);
+    for (const [d, v] of [
+      [0, 0.8],
+      [0.07, 0.55],
+    ])
+      this.tone(95, t + d, 0.11, v, 'sine', n, 0.5);
+    this.burst(t, 0.06, 0.16, 800, 300, 1, n);
+  }
+  /** A drop of water. */
+  drop() {
+    if (!this.ctx) return;
+    const t = this.now;
+    for (let i = 0; i < 4; i++) this.tone(620 + i * 130, t + i * 0.09, 0.09, 0.16, 'sine', this.wet, 1.7);
   }
   hiss(p: Vector3) {
     if (!this.ctx) return;

@@ -5,7 +5,7 @@ const out = await p.evaluate(async () => {
     log = [],
     on = app.on.bind(app);
   app.on = e => {
-    if (!['pulse', 'mood', 'bump', 'level'].includes(e.type))
+    if (!['pulse', 'mood', 'bump', 'stage'].includes(e.type))
       log.push(
         `${app.game.time.toFixed(1)}s ${e.type}${e.host ? ' ' + e.host : ''}${e.striker ? ' ' + e.striker : ''}${e.hit !== undefined ? ' hit=' + e.hit : ''}${e.gained ? ' +' + e.gained.toFixed(2) : ''}${e.cause ? ' ' + e.cause : ''}`,
       );

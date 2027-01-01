@@ -18,7 +18,8 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { HOLE, WINDOW, layout, v3 } from '../world/room';
-import { time } from './surfaces';
+import { SUN } from '../world/moods';
+import { lampGlow, time } from './surfaces';
 
 const VERT = `
     varying vec2 vUv;
@@ -42,7 +43,10 @@ float vn( vec2 p ){
 }
 `;
 
-/** Night garden, drawn on a curved surface outside the window. */
+/** Daylight, 0 to 1. */
+export const daylight = { value: 0 };
+
+/** Garden, drawn on a curved surface outside the window. */
 export function garden() {
   const g = new PlaneGeometry(11, 8, 32, 1),
     p = g.attributes.position;
@@ -51,36 +55,39 @@ export function garden() {
     g,
     new ShaderMaterial({
       side: DoubleSide,
-      uniforms: { uT: time },
+      uniforms: { uT: time, uDay: daylight },
       vertexShader: VERT,
-      fragmentShader: `varying vec2 vUv; uniform float uT; ${NOISE}
+      fragmentShader: `varying vec2 vUv; uniform float uT, uDay; ${NOISE}
     float leaf( vec2 p, float n ){ return vn( p * n ) * 0.6 + vn( p * n * 2.3 ) * 0.4; }
     void main(){
       vec2 p = vec2( ( 1.0 - vUv.x ) * 11.0 - 1.0, vUv.y * 8.0 - 1.4 );
       vec3 c = mix( vec3( 0.050, 0.070, 0.17 ), vec3( 0.008, 0.014, 0.055 ), clamp( p.y / 5.2, 0.0, 1.0 ) );
       vec2 mo = p - vec2( 5.5, 3.55 );
-      float d = length( mo );
-      c += vec3( 0.75, 0.82, 1.0 ) * ( smoothstep( 0.20, 0.185, d ) * ( 0.85 + 0.3 * vn( mo * 14.0 ) ) + 0.05 / ( d * d * 9.0 + 0.25 ) );
+      float d = length( mo ), dark = 1.0 - uDay;
+      c = mix( c, mix( vec3( 1.9, 1.45, 1.0 ), vec3( 0.55, 0.95, 1.7 ), smoothstep( 1.8, 4.6, p.y ) ), uDay );
+      c += uDay * vec3( 2.6, 1.8, 0.9 ) * exp( -3.0 * length( p - vec2( 4.0, 3.1 ) ) );
+      c += dark * vec3( 0.75, 0.82, 1.0 ) * ( smoothstep( 0.20, 0.185, d ) * ( 0.85 + 0.3 * vn( mo * 14.0 ) ) + 0.05 / ( d * d * 9.0 + 0.25 ) );
       vec2 s = p * 9.0;
       float st = h2( floor( s ) );
-      c += step( 0.965, st ) * smoothstep( 0.10, 0.0, length( fract( s ) - 0.5 ) ) * ( 0.5 + 0.5 * sin( uT * 2.0 + st * 90.0 ) ) * vec3( 0.7, 0.8, 1.0 );
+      c += dark * step( 0.965, st ) * smoothstep( 0.10, 0.0, length( fract( s ) - 0.5 ) ) * ( 0.5 + 0.5 * sin( uT * 2.0 + st * 90.0 ) ) * vec3( 0.7, 0.8, 1.0 );
       float far = 2.5 + 0.55 * vn( vec2( p.x * 1.1, 1.0 ) ) + 0.25 * leaf( p, 4.0 );
-      c = mix( c, vec3( 0.012, 0.026, 0.050 ), smoothstep( far + 0.02, far - 0.02, p.y ) );
+      c = mix( c, mix( vec3( 0.012, 0.026, 0.050 ), vec3( 0.50, 0.62, 0.52 ), uDay ), smoothstep( far + 0.02, far - 0.02, p.y ) );
       float sway = 0.03 * sin( uT * 0.7 + p.x );
       float bush = 1.75 + 0.5 * vn( vec2( p.x * 1.7 + 4.0, 3.0 ) ) + 0.35 * leaf( p + sway, 7.0 );
       float b = smoothstep( bush + 0.015, bush - 0.015, p.y );
-      c = mix( c, vec3( 0.010, 0.030, 0.026 ) + vec3( 0.030, 0.060, 0.060 ) * pow( leaf( p + sway, 11.0 ), 3.0 ), b );
+      vec3 hedge = mix( vec3( 0.010, 0.030, 0.026 ), vec3( 0.10, 0.20, 0.05 ), uDay ) + mix( vec3( 0.030, 0.060, 0.060 ), vec3( 1.1, 1.3, 0.35 ), uDay ) * pow( leaf( p + sway, 11.0 ), 3.0 );
+      c = mix( c, hedge, b );
       for ( float i = 0.0; i < 26.0; i++ ) {
         float r = h2( vec2( i, 1.0 ) ), q = h2( vec2( i, 2.0 ) );
         vec2 f = p - vec2( 0.8 + r * 7.6 + 0.03 * sin( uT * 0.8 + i ), 1.05 + q * 0.95 );
         float a = atan( f.y, f.x ), l = length( f ), petal = 0.055 + 0.022 * cos( a * 5.0 + i );
         vec3 pc = mix( vec3( 0.42, 0.10, 0.22 ), vec3( 0.34, 0.30, 0.44 ), step( 0.5, fract( r * 7.0 ) ) );
-        c = mix( c, pc * ( 0.35 + l * 7.0 ), smoothstep( petal, petal - 0.012, l ) );
+        c = mix( c, pc * ( 0.35 + l * 7.0 ) * ( 1.0 + 2.6 * uDay ), smoothstep( petal, petal - 0.012, l ) );
         c = mix( c, vec3( 0.42, 0.30, 0.06 ), smoothstep( 0.017, 0.010, l ) );
       }
       for ( float i = 0.0; i < 9.0; i++ ) {
         vec2 f = p - vec2( 1.2 + 6.4 * h2( vec2( i, 5.0 ) ) + 0.4 * sin( uT * 0.21 + i * 2.0 ), 1.6 + 1.2 * h2( vec2( i, 6.0 ) ) + 0.2 * sin( uT * 0.33 + i ) );
-        c += vec3( 0.85, 1.0, 0.25 ) * 0.0007 / ( dot( f, f ) + 0.0004 ) * smoothstep( 0.2, 1.0, sin( uT * 1.1 + i * 2.6 ) );
+        c += dark * vec3( 0.85, 1.0, 0.25 ) * 0.0007 / ( dot( f, f ) + 0.0004 ) * smoothstep( 0.2, 1.0, sin( uT * 1.1 + i * 2.6 ) );
       }
       gl_FragColor = vec4( c * 0.85, 1.0 ); }`,
     }),
@@ -215,7 +222,7 @@ export function carpet(map: Texture, light: Texture, slices: number) {
   return m;
 }
 
-/** Dust in the lamplight, which also conveys speed. */
+/** Dust in the lamplight or in a sunbeam, which also conveys speed. */
 export function dust(count = 700) {
   const g = new BufferGeometry(),
     p = new Float32Array(count * 3),
@@ -237,11 +244,15 @@ export function dust(count = 700) {
         uLamp: { value: v3(layout.lights.lamp.pos) },
         uSide: { value: v3(layout.lights.side.pos) },
         uPx: { value: 800 },
+        uLamps: lampGlow,
+        uDay: daylight,
+        uSun: { value: SUN },
+        uWindow: { value: WINDOW },
       },
       vertexShader: `
         attribute float seed;
-        uniform float uT, uPx;
-        uniform vec3 uLamp, uSide;
+        uniform float uT, uPx, uLamps, uDay;
+        uniform vec3 uLamp, uSide, uSun, uWindow;
         varying vec3 vC;
         const vec3 BOX = vec3( 1.7 );
       void main(){
@@ -253,7 +264,10 @@ export function dust(count = 700) {
         gl_PointSize = clamp( size * uPx / max( 0.02, d ), 1.0, 26.0 );
         float inside = step( abs( p.x ), 3.55 ) * step( abs( p.z ), 2.95 ) * step( 0.0, p.y ) * step( p.y, 2.55 );
         vec3 a = uLamp - p, b = uSide - p;
-        vC = ( vec3( 1.0, 0.72, 0.42 ) * ( 0.9 / ( dot( a, a ) + 0.25 ) + 0.4 / ( dot( b, b ) + 0.2 ) ) + 0.03 ) * inside * smoothstep( 0.02, 0.10, d ) * smoothstep( 0.85, 0.5, d ) * clamp( size * uPx / max( 0.02, d ), 0.15, 1.0 ) * 0.30;
+        vec2 w = abs( ( p + uSun * ( ( uWindow.z - p.z ) / uSun.z ) - uWindow ).xy );
+        float beam = uDay * smoothstep( 0.66, 0.58, w.x ) * smoothstep( 0.60, 0.52, w.y );
+        vec3 light = uLamps * vec3( 1.0, 0.72, 0.42 ) * ( 0.9 / ( dot( a, a ) + 0.25 ) + 0.4 / ( dot( b, b ) + 0.2 ) ) + beam * vec3( 5.5, 4.2, 2.7 );
+        vC = ( light + 0.03 + 0.10 * uDay ) * inside * smoothstep( 0.02, 0.10, d ) * smoothstep( 0.85, 0.5, d ) * clamp( size * uPx / max( 0.02, d ), 0.15, 1.0 ) * 0.30;
         }
       `,
       fragmentShader: `

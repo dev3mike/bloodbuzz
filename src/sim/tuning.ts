@@ -29,7 +29,6 @@ export const BITE = {
   pierceTime: 0.55,
   rate: 0.5,
   capacity: 9,
-  need: 4,
   beat: 1.05,
   beatWindow: 0.14,
   rhythmBonus: 0.12,
@@ -77,12 +76,16 @@ export const THRILL = {
   earGap: 0.3,
   earSpeed: 1.3,
   earWait: 6,
-  points: { skim: 10, ear: 25, sip: 10, bite: 20, wing: 40 },
+  rideWind: 0.35,
+  rideSpeed: 2,
+  rideTime: 0.45,
+  rideWait: 4,
+  points: { skim: 10, ear: 25, sip: 10, bite: 20, wing: 40, ride: 30 },
 };
 export type Thrill = keyof typeof THRILL.points;
 
-export const LIVES = 3;
-export const LEVELS = [
+/** How full the insect is, by blood carried. */
+export const STAGES = [
   { at: 0, name: 'Parched' },
   { at: 0.4, name: 'Sipping' },
   { at: 1.8, name: 'Rosy' },
@@ -187,5 +190,38 @@ export const HOSTS: Record<
     airSwat: true,
   },
 };
+
+/** Sleepers hear and feel less. When one wakes, the lamps stay on for a while. */
+export const SLEEP = { hear: 0.45, feel: 0.6, lit: 11, stir: 0.6 };
+/** Blood from one body that counts as a taste. */
+export const TASTE = 0.5;
+export const SPRAY = {
+  warn: 1.1,
+  puffs: 3,
+  size: 0.62,
+  life: 8.5,
+  drag: 0.8,
+  range: 3.8,
+  /** Seconds in the spray until it kills, and to recover from that. */
+  kill: 2.4,
+  recover: 3.2,
+};
+export const FAN = {
+  range: 5,
+  radius: 0.2,
+  spread: 0.24,
+  swing: 0.85,
+  pace: 0.42,
+  push: 13,
+  /** How much the wind hides the sound of wings. */
+  hush: 0.85,
+  kill: 0.15,
+};
+/** Hovering over water to lay eggs. */
+export const NEST = { reach: 0.17, time: 1.6, aim: 0.16 };
+/** The cat moves between its places, and strikes a feeding insect after `pounce` seconds. Never within sight. */
+export const PROWL = { nearest: 0.3, view: 0.4, pounce: 2.2 };
+/** An endless night: length of an hour, blood used per second, and how much hunger and senses grow each hour. */
+export const ENDLESS = { hour: 40, start: 3, hunger: 0.085, hungrier: 0.3, harder: 0.1 };
 
 export const ZAPPER = { pullRange: 1.15, pull: 2.1, kill: 0.085 };

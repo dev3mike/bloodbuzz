@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import type { Anchor, HostBody, HostId, HostPose, SkinHit, World, Zone } from '../src/sim/types';
+import type { Anchor, HostBody, HostId, HostPose, Place, SkinHit, World, Zone } from '../src/sim/types';
 
 /** Moving ball with a hand that strikes a given target. */
 export class BallHost implements HostBody {
@@ -63,6 +63,10 @@ export class BallHost implements HostBody {
   striker(out: Vector3) {
     return out.copy(this.hand);
   }
+  moveTo(p: Place) {
+    this.home.copy(p.pos);
+    this.centre.copy(p.pos);
+  }
 }
 
 /** Empty 6 by 5 metre room with a window at the +z end. */
@@ -73,6 +77,14 @@ export class BoxWorld implements World {
   exitNormal = new Vector3(0, 0, 1);
   exitRadius = 0.4;
   zapper = new Vector3(2.5, 1, -2);
+  sprayer = new Vector3(-2.5, 0.8, 2);
+  fan = { pos: new Vector3(0, 1.2, -2), turn: 0 };
+  pools = [new Vector3(2, 1, 0), new Vector3(-2, 1, 0), new Vector3(0, 1, 1)];
+  perches = [
+    { pos: new Vector3(-2, 0.4, -2), turn: 0 },
+    { pos: new Vector3(2, 0.4, 2), turn: 0 },
+    { pos: new Vector3(-2, 0.4, 2), turn: 0 },
+  ];
   constructor(readonly hosts: HostBody[]) {}
   private walls(p: Vector3) {
     return [3 - p.x, 3 + p.x, 2.6 - p.y, p.y, 2.5 + p.z];

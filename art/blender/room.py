@@ -1,7 +1,7 @@
 """The living room: furniture, lights, baked light and collision-ready GLB.
 
 blender -b --python-exit-code 1 -P art/blender/room.py -- preview [samples] [views...]
-blender -b --python-exit-code 1 -P art/blender/room.py -- bake [samples] [both|shell|things|export]
+blender -b --python-exit-code 1 -P art/blender/room.py -- bake [samples] [both|shell|things|export] [evening|night|morning]
 Blender axes: X right, Y away from the window, Z up. The window wall is Y = -3.
 """
 import bpy, sys, os, math, random, json
@@ -17,6 +17,9 @@ os.makedirs(OUT, exist_ok=True)
 args = sys.argv[sys.argv.index('--') + 1:]
 MODE = args[0]
 SAMPLES = int(args[1]) if len(args) > 1 else 256
+# Time of day for the baked light.
+LIGHT = args[3] if MODE == 'bake' and len(args) > 3 else 'evening'
+SUFFIX = '' if LIGHT == 'evening' else '_' + LIGHT
 random.seed(11)
 W, D, H = 7.2, 6.0, 2.6
 WIN = dict(x=-1.75, z=1.45, w=1.35, h=1.25)
@@ -686,7 +689,7 @@ def materials():
         elif m.name in ('glow', 'screen', 'night'):
             e = N('ShaderNodeEmission')
             L(vc.outputs[0], e.inputs[0])
-            e.inputs[1].default_value = {'glow': 3, 'screen': .5, 'night': .1}[m.name]
+            e.inputs[1].default_value = {'glow': 3 if LIGHT == 'evening' else 0, 'screen': .5, 'night': .1}[m.name]
             L(e.outputs[0], out.inputs[0])
         else:
             L(vc.outputs[0], b.inputs['Base Color'])
@@ -703,9 +706,20 @@ def measure():
         TEX_GAIN[tex] = float(1 / max(.05, lin.mean()))
 
 
-def add_lights(power=1):
+# Direction of the morning sun. Matches src/world/moods.ts.
+SUN = (.40, 3.3, -.62)
+# Which lamps are on at each time of day, and how brightly, and the light from the window: watts and colour.
+LAMPS = dict(evening=None, night=dict(tv=1.5, zapper=1.4), morning=dict(tv=.6, zapper=.5))
+WINDOW_LIGHT = dict(evening=(16, (.34, .48, 1)), night=(75, (.34, .50, 1)), morning=(190, (.66, .82, 1)))
+
+
+def add_lights():
     made = {}
+    on = LAMPS[LIGHT]
     for name, pos, col, watts, size in LIGHTS:
+        power = 1 if on is None else on.get(name, 0)
+        if not power:
+            continue
         if isinstance(size, tuple):
             l = bpy.data.lights.new(name, 'AREA')
             l.shape = 'RECTANGLE'
@@ -725,18 +739,25 @@ def add_lights(power=1):
     moon = bpy.data.lights.new('moon', 'AREA')
     moon.shape = 'RECTANGLE'
     moon.size, moon.size_y = WIN['w'], WIN['h']
-    moon.energy = 16
-    moon.color = (.34, .48, 1)
+    moon.energy, moon.color = WINDOW_LIGHT[LIGHT]
     o = bpy.data.objects.new('moon', moon)
     o.location = (WIN['x'], -D / 2 - .5, WIN['z'] + .2)
     o.rotation_euler = Vector((.15, 1, -.25)).to_track_quat('-Z', 'Y').to_euler()
     sc.collection.objects.link(o)
+    if LIGHT == 'morning':
+        sun = bpy.data.lights.new('sun', 'SUN')
+        sun.energy = 13
+        sun.color = (1, .78, .52)
+        sun.angle = math.radians(1.2)
+        o = bpy.data.objects.new('sun', sun)
+        o.rotation_euler = Vector(SUN).to_track_quat('-Z', 'Y').to_euler()
+        sc.collection.objects.link(o)
     w = bpy.data.worlds.new('w')
     sc.world = w
     w.use_nodes = True
     b = next(n for n in w.node_tree.nodes if n.type == 'BACKGROUND')
     b.inputs[0].default_value = (.5, .4, .35, 1)
-    b.inputs[1].default_value = .012
+    b.inputs[1].default_value = .012 if LIGHT == 'evening' else .006 if LIGHT == 'night' else .03
 
 
 def bring_people():
@@ -890,10 +911,10 @@ if MODE == 'bake':
         a = np.empty(size * size * 4, np.float32)
         img.pixels.foreach_get(a)
         a = a.reshape(size, size, 4)
-        np.save(os.path.join(OUT, 'light_' + o.name + '.npy'), a[::-1, :, :3].astype(np.float16))
+        np.save(os.path.join(OUT, f'light_{o.name}{SUFFIX}.npy'), a[::-1, :, :3].astype(np.float16))
         print('BAKED', o.name, 'mean', a[..., :3].mean().round(3), '99%',
             np.percentile(a[..., :3], 99).round(2), 'max', a[..., :3].max().round(1))
-    if which in ('both', 'export'):
+    if which == 'export' or (which == 'both' and LIGHT == 'evening'):
         light_crumbs(things)
         for m in list(room.data.materials) + list(things.data.materials):
             nt = m.node_tree

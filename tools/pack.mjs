@@ -238,6 +238,9 @@ const only = process.argv.slice(2),
     room: () => model(`${B}/room/room.glb`, 'room'),
     layout: async () => (await fs.copyFile(`${B}/room/layout.json`, 'src/world/layout.json'), 'layout'),
     light: async () => (await Promise.all([lightmap('shell'), lightmap('things')])).join(', '),
+    night: async () => (await Promise.all([lightmap('shell_night'), lightmap('things_night')])).join(', '),
+    morning: async () =>
+      (await Promise.all([lightmap('shell_morning'), lightmap('things_morning')])).join(', '),
     tex: async () =>
       (
         await Promise.all(

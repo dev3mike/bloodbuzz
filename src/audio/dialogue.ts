@@ -1,7 +1,9 @@
 import type { HostId } from '../sim/types';
 import lines from './lines.json';
 
-export type Mood = Exclude<keyof typeof lines, 'chat'>;
+/** Conversations for quiet moments, by occasion. */
+export type Occasion = 'chat' | 'morning' | 'fan';
+export type Mood = Exclude<keyof typeof lines, Occasion>;
 export interface Line {
   id: string;
   host: HostId;
@@ -18,10 +20,10 @@ export const recordings = new Map(
   Object.entries(files).map(([path, url]) => [/([^/]+)\.mp3$/.exec(path)![1], url]),
 );
 
-/** Short conversations for quiet moments. */
-export const talks: Line[][] = lines.chat.map((talk, i) =>
-  talk.map(([host, text], k) => ({ id: `chat_${i}_${k}`, host: host as HostId, text })),
-);
+export const talks = (occasion: Occasion): Line[][] =>
+  lines[occasion].map((talk, i) =>
+    talk.map(([host, text], k) => ({ id: `${occasion}_${i}_${k}`, host: host as HostId, text })),
+  );
 
 export function reactions(mood: Mood, host: HostId): Line[] {
   const texts = (lines[mood] as Partial<Record<HostId, string[]>>)[host] ?? [];

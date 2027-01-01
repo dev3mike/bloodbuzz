@@ -31,7 +31,14 @@ MOODS = {
     "search": "Tense, hunting for something.",
     "miss": "Frustrated right after a near miss.",
     "calm": "Relieved, settling down.",
+    "stir": "Mumbling in deep sleep, slow and slurred.",
+    "woke": "Just woken up at night, groggy and annoyed.",
+    "spray": "Dry, amused remark.",
+    "hurry": "Brisk and cheerful in the morning.",
+    "got": "Triumphant.",
     "chat": "Relaxed small talk on the sofa.",
+    "morning": "Sleepy small talk in the morning.",
+    "fan": "Talking a little louder than usual, over the noise of a fan.",
 }
 
 
@@ -39,10 +46,10 @@ def script():
     """Yields (id, host, mood, text). The ids match src/audio/dialogue.ts."""
     lines = json.loads((ROOT / "src/audio/lines.json").read_text())
     for mood, part in lines.items():
-        if mood == "chat":
+        if isinstance(part, list):
             for i, talk in enumerate(part):
                 for k, (host, text) in enumerate(talk):
-                    yield f"chat_{i}_{k}", host, mood, text
+                    yield f"{mood}_{i}_{k}", host, mood, text
         else:
             for host, texts in part.items():
                 for i, text in enumerate(texts):

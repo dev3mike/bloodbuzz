@@ -19,21 +19,27 @@ import {
   TextureLoader,
   Vector3,
   WebGLCubeRenderTarget,
+  type Material,
+  type ShaderMaterial,
   type Texture,
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { Game } from '../sim/game';
+import type { Light } from '../sim/levels';
 import type { HostId } from '../sim/types';
 import type { Stage } from '../render/stage';
-import { carpet, dust, flyScreen, garden, zapGlow } from '../render/extras';
+import { carpet, daylight, dust, flyScreen, garden, zapGlow } from '../render/extras';
 import { patch } from '../render/patch';
+import { Blind, FanView, Glasses, Mist, SprayerView, footprint } from '../render/props';
 import { bloodPatch, boundLoosely, dressPerson } from '../render/skin';
-import { dressRoom, roomTextures, time, tvCut, tvGlow } from '../render/surfaces';
+import { dressRoom, lampGlow, roomTextures, shadeLight, time, tvCut } from '../render/surfaces';
 import { Gamepad } from './gamepad';
 import { Human } from './human';
+import { MOODS, type Mood } from './moods';
 import { Cat, Dog } from './pets';
 import { asSkinned } from './skinning';
-import { RoomWorld, layout, v3 } from './room';
+import { GLASSES, RoomWorld, layout, v3 } from './room';
 
 const PEOPLE = ['grandpa', 'teen', 'dad', 'mom'] as const,
   FILES = import.meta.glob<string>('../assets/**/*.{glb,webp}', {
@@ -42,21 +48,43 @@ const PEOPLE = ['grandpa', 'teen', 'dad', 'mom'] as const,
     eager: true,
   });
 
+/** Everything that changes with the time of day and takes time to make. */
+interface LightSet {
+  shell: Texture;
+  things: Texture;
+  rug: Texture;
+  env: Record<string, Texture>;
+}
+
 export class LivingRoom {
   world!: RoomWorld;
   readonly people = new Map<HostId, Human>();
   cat!: Cat;
   dog!: Dog;
   private gamepad!: Gamepad;
-  lamp!: SpotLight;
+  /** Main light: a lamp, the moon or the sun. */
+  private lamp!: SpotLight;
   environment!: Texture;
-  readonly lampAt = v3(layout.lights.lamp.pos);
+  mood: Mood = MOODS.evening;
+  light: Light | null = null;
+  private readonly jobs = new Map<Light, Promise<void>>();
+  private readonly sets = new Map<Light, LightSet>();
+  private surfaces = new Map<string, Material>();
+  private readonly shiny = new Map<string, MeshStandardMaterial[]>();
+  private lamps: PointLight[] = [];
+  private lampPower: number[] = [];
+  private image!: (path: string) => Promise<Texture>;
+  private room!: Group;
+  private fan!: FanView;
+  private sprayer!: SprayerView;
+  private glasses!: Glasses;
+  private readonly blind = new Blind();
+  private readonly mist = new Mist();
   private readonly glow = zapGlow();
   private readonly motes = dust();
   private pile: Mesh | null = null;
   private tv!: PointLight;
   private violet!: PointLight;
-  private rugLight!: Texture;
   private rugMap!: Texture;
   private readonly dogTime = { value: 0 };
   private readonly dogSneeze = { value: 0 };
@@ -77,11 +105,12 @@ export class LivingRoom {
         progress(++done / total);
         return x;
       };
-    const image = (p: string) =>
-      images.loadAsync(url(p)).then(t => {
-        t.flipY = false;
-        return tick(t);
-      });
+    this.image = async p => {
+      const t = await images.loadAsync(url(p));
+      t.flipY = false;
+      return t;
+    };
+    const image = (p: string) => this.image(p).then(tick);
     const [models, tex, shell, things] = await Promise.all([
       Promise.all(names.map(n => gltf.loadAsync(url(`${n}.glb`)).then(g => tick(g.scene)))),
       Promise.all(tiles.map(n => image(`tex/${n}.webp`))),
@@ -91,16 +120,16 @@ export class LivingRoom {
     const t = Object.fromEntries(tiles.map((n, i) => [n, tex[i]])),
       part = Object.fromEntries(names.map((n, i) => [n, models[i]])) as Record<string, Group>,
       { scene } = this.stage;
-    for (const l of [shell, things]) {
-      l.channel = 1;
-      l.anisotropy = 4;
-    }
     t.denim_c.colorSpace = SRGBColorSpace;
     this.world = new RoomWorld(part.room);
-    dressRoom(part.room, t, { shell, things });
+    this.room = part.room;
+    this.surfaces = dressRoom(part.room, t, { shell, things });
+    this.fan = new FanView(this.world.fan.pos);
+    this.sprayer = new SprayerView(this.world.sprayer);
+    this.glasses = new Glasses(GLASSES);
     scene.add(part.room, garden(), flyScreen(), this.glow, this.motes);
+    scene.add(this.fan, this.sprayer, this.glasses, this.blind, this.mist.mesh);
     this.rugMap = t.carpet_c;
-    this.rugLight = await this.readRug(part.room, things);
 
     for (const id of PEOPLE) {
       const g = this.place(part[id], id);
@@ -111,19 +140,16 @@ export class LivingRoom {
     this.dog = new Dog(this.place(part.dog, 'dog'));
     this.dressDog(part.dog, t.pores);
     this.cat = new Cat(this.place(part.cat, 'cat'));
+    this.cat.root.add(footprint(0.15));
     this.dressCat(part.cat);
     this.world.hosts.push(...this.people.values(), this.dog, this.cat);
     this.gamepad = new Gamepad(this.people.get('teen')!);
     this.gamepad.follow();
     scene.add(this.gamepad);
     this.lights();
-    // Compiles in parallel, where the captures would compile one by one.
-    await this.stage.compile(scene, this.stage.camera);
-    this.capture();
-    part.teen.traverse(o => {
-      const m = o instanceof Mesh && (o.material as MeshStandardMaterial).envMap;
-      if (m) this.gamepad.material.envMap = m;
-    });
+    this.findShiny();
+    this.jobs.set('evening', Promise.resolve());
+    await this.add('evening', shell, things);
   }
 
   private place(g: Group, id: keyof typeof layout.places) {
@@ -147,20 +173,9 @@ export class LivingRoom {
     const { scene } = this.stage,
       L = layout.lights,
       power = 1 / (4 * Math.PI);
-    const s = (this.lamp = new SpotLight(
-      new Color(...(L.lamp.color as [number, number, number])),
-      L.lamp.watts * power * 1.15,
-      0,
-      1.12,
-      0.5,
-      2,
-    ));
-    s.position.copy(this.lampAt);
-    s.target.position.set(-1.72, 0.98, -0.02);
+    const s = (this.lamp = new SpotLight());
     s.castShadow = true;
     s.shadow.mapSize.setScalar(this.stage.quality.shadow);
-    s.shadow.camera.near = 0.12;
-    s.shadow.camera.far = 6;
     s.shadow.bias = -0.0006;
     s.shadow.normalBias = 0.006;
     s.shadow.radius = 3;
@@ -176,38 +191,117 @@ export class LivingRoom {
       scene.add(l);
       return l;
     };
-    point('side', 0.75);
+    this.lamps = [point('side', 0.75), point('kitchen', 1)];
+    this.lampPower = this.lamps.map(l => l.intensity);
     this.tv = point('tv', 2.6);
     this.tv.position.z -= 0.15;
     this.violet = point('zapper', 1.6);
-    point('kitchen', 1);
+  }
+
+  // Time of day
+
+  /** Loads the baked light for a time of day, and captures reflections in it. Later calls return at once. */
+  prepare(light: Light) {
+    let job = this.jobs.get(light);
+    if (!job) {
+      job = this.build(light);
+      this.jobs.set(light, job);
+      // A failed download may be tried again.
+      job.catch(() => this.jobs.delete(light));
+    }
+    return job;
+  }
+  private async build(light: Light) {
+    const [shell, things] = await Promise.all(
+      ['shell', 'things'].map(part => this.image(`light_${part}_${light}.webp`)),
+    );
+    await this.add(light, shell, things);
+  }
+  private async add(light: Light, shell: Texture, things: Texture) {
+    for (const t of [shell, things]) {
+      t.channel = 1;
+      t.anisotropy = 4;
+      this.stage.renderer.initTexture(t);
+    }
+    const set: LightSet = { shell, things, rug: this.readRug(things), env: {} },
+      before = this.light;
+    this.sets.set(light, set);
+    this.apply(light);
+    // Compiles in parallel, where the captures would compile one by one.
+    if (!before) await this.stage.compile(this.stage.scene, this.stage.camera);
+    set.env = this.capture();
+    if (before) this.apply(before);
+    this.reflect();
+  }
+  /** Changes the time of day at once. The light must be prepared. */
+  setLight(light: Light) {
+    if (light === this.light || !this.sets.get(light)?.env.room) return;
+    this.apply(light);
+    this.reflect();
+  }
+  private apply(light: Light) {
+    const set = this.sets.get(light)!,
+      m = MOODS[light],
+      k = m.key,
+      s = this.lamp;
+    this.light = light;
+    this.mood = m;
+    for (const [key, x] of this.surfaces)
+      if (x instanceof MeshStandardMaterial && x.lightMap)
+        x.lightMap = key.startsWith('shell') ? set.shell : set.things;
+    if (this.pile) (this.pile.material as ShaderMaterial).uniforms.uLight.value = set.rug;
+    lampGlow.value = m.lamps;
+    shadeLight.value = m.shade;
+    daylight.value = m.day;
+    s.position.copy(k.pos);
+    s.target.position.copy(k.at);
+    s.target.updateMatrixWorld();
+    s.color.setRGB(...k.color);
+    s.intensity = k.candela;
+    s.angle = k.angle;
+    s.penumbra = k.soft;
+    s.shadow.camera.near = k.near;
+    s.shadow.camera.far = k.far;
+    s.shadow.camera.updateProjectionMatrix();
+    this.lamps.forEach((l, i) => (l.intensity = this.lampPower[i] * m.lamps));
+    this.mist.tint(m.mist);
+    this.fan.tint(m.mist);
+    this.stage.look.exposure = m.exposure;
+    this.stage.look.tint.set(...m.tint);
+  }
+  /** Hands the captured reflections to everybody. */
+  private reflect() {
+    const env = this.sets.get(this.light!)!.env;
+    if (!env.room) return;
+    this.environment = this.stage.scene.environment = env.room;
+    for (const [name, list] of this.shiny) for (const m of list) m.envMap = env[name];
   }
 
   /** Captures an environment map beside each character, for local lighting. */
   private capture() {
     const { renderer, scene } = this.stage,
       pmrem = new PMREMGenerator(renderer),
-      hidden: Object3D[] = [this.motes, this.glow];
+      hidden: [Object3D, boolean][] = [],
+      hide = (o: Object3D) => {
+        hidden.push([o, o.visible]);
+        o.visible = false;
+      };
+    [this.motes, this.glow, this.mist.mesh, ...this.fan.effects, this.gamepad, this.glasses].forEach(hide);
     scene.traverse(o => {
       if (o.parent === scene && (this.people.has(o.name as HostId) || o.name === 'dog' || o.name === 'cat'))
-        hidden.push(o);
+        hide(o);
     });
-    hidden.forEach(o => (o.visible = false));
-    const lamps: Object3D[] = [];
     scene.traverse(o => {
-      if (o instanceof Mesh && (o.material as { name: string }).name === 'glow') {
-        lamps.push(o);
-        o.visible = false;
-      }
+      if (o instanceof Mesh && (o.material as { name: string }).name === 'glow') hide(o);
     });
-    const shoot = (p: Vector3) => {
+    const shoot = (x: number, y: number, z: number) => {
       const rt = new WebGLCubeRenderTarget(128, {
           type: HalfFloatType,
           generateMipmaps: true,
           minFilter: LinearMipmapLinearFilter,
         }),
         c = new CubeCamera(0.05, 20, rt);
-      c.position.copy(p);
+      c.position.set(x, y, z);
       scene.add(c);
       renderer.setRenderTarget(null);
       const auto = renderer.autoClear;
@@ -219,31 +313,37 @@ export class LivingRoom {
       rt.dispose();
       return e;
     };
-    this.environment = shoot(new Vector3(0.2, 1.3, 0.6));
-    const spots: Record<string, Vector3> = {
-        grandpa: new Vector3(-1.6, 1.0, 0.25),
-        sofa: new Vector3(0.5, 0.95, 0.0),
-        dog: new Vector3(-0.9, 0.4, 1.25),
-        cat: new Vector3(-2.7, 0.8, 1.2),
-      },
-      env = Object.fromEntries(Object.entries(spots).map(([k, p]) => [k, shoot(p)]));
-    scene.environment = this.environment;
-    hidden.concat(lamps).forEach(o => (o.visible = true));
+    const env = {
+      room: shoot(0.2, 1.3, 0.6),
+      grandpa: shoot(-1.6, 1.0, 0.25),
+      sofa: shoot(0.5, 0.95, 0.0),
+      dog: shoot(-0.9, 0.4, 1.25),
+      cat: shoot(-2.7, 0.8, 1.2),
+    };
+    hidden.forEach(([o, was]) => (o.visible = was));
     pmrem.dispose();
-    for (const o of hidden)
-      if (o.name)
-        o.traverse(m => {
-          if (m instanceof Mesh) {
-            const x = m.material as MeshStandardMaterial;
-            x.envMap = env[o.name] ?? env.sofa;
-            x.envMapIntensity = 1;
-            x.needsUpdate = true;
-          }
-        });
+    return env;
+  }
+  /** Lists the materials that use each environment map. */
+  private findShiny() {
+    const spot = (o: Object3D | undefined, name: string) =>
+      o?.traverse(m => {
+        if (!(m instanceof Mesh)) return;
+        const x = m.material;
+        if (!(x instanceof MeshStandardMaterial)) return;
+        x.envMapIntensity = 1;
+        this.shiny.set(name, [...(this.shiny.get(name) ?? []), x]);
+      });
+    const { scene } = this.stage;
+    spot(scene.getObjectByName('grandpa'), 'grandpa');
+    for (const id of ['teen', 'dad', 'mom']) spot(scene.getObjectByName(id), 'sofa');
+    spot(this.gamepad, 'sofa');
+    spot(scene.getObjectByName('dog'), 'dog');
+    spot(scene.getObjectByName('cat'), 'cat');
   }
 
   /** Copies the rug's baked light into its own texture for the pile. */
-  private async readRug(room: Group, light: Texture) {
+  private readRug(light: Texture) {
     const c = document.createElement('canvas'),
       img = light.image as CanvasImageSource & { width: number; height: number };
     c.width = img.width;
@@ -251,7 +351,7 @@ export class LivingRoom {
     const x = c.getContext('2d', { willReadFrequently: true })!;
     x.drawImage(img, 0, 0);
     let mesh: Mesh | null = null;
-    room.traverse(o => {
+    this.room.traverse(o => {
       if (o instanceof Mesh && (o.material as { name: string }).name === 'carpet') mesh = o;
     });
     const g = mesh!.geometry,
@@ -368,10 +468,27 @@ export class LivingRoom {
       this.pile.geometry.dispose();
       this.pile = null;
     }
-    if (slices) this.stage.scene.add((this.pile = carpet(this.rugMap, this.rugLight, slices)));
+    if (slices)
+      this.stage.scene.add((this.pile = carpet(this.rugMap, this.sets.get(this.light!)!.rug, slices)));
   }
 
-  update(dt: number, zapHeat: number) {
+  /** Shows the things a level uses. */
+  private stageProps(dt: number, g: Game) {
+    const { rules, level } = g;
+    this.setLight(g.light);
+    this.fan.visible = !!rules.fan;
+    this.fan.update(dt, g.fan.turn, g.fan.on);
+    this.sprayer.visible = !!rules.spray;
+    this.sprayer.update(g.sprayer.wait);
+    this.mist.update(g.sprayer.clouds, this.stage.camera.position);
+    this.glasses.visible = level.goal.kind === 'nest';
+    this.glasses.update(g.laid);
+    this.blind.visible = !!level.time;
+    this.blind.update(dt, 1 - g.timeLeft / (level.time ?? 1), g.timeLeft === 0);
+  }
+
+  update(dt: number, g: Game) {
+    const zapHeat = g.zapPull;
     time.value += dt;
     const c = tvCut(time.value),
       f = time.value % 5.3;
@@ -380,17 +497,19 @@ export class LivingRoom {
       2.6 *
       c.level *
       Math.min(1, f * 4 + 0.15) *
-      (1 + 0.06 * Math.sin(time.value * 7));
-    tvGlow.value = 1;
+      (1 + 0.06 * Math.sin(time.value * 7)) *
+      this.mood.tv;
     this.violet.intensity =
       (layout.lights.zapper.watts / (4 * Math.PI)) *
       (1.6 + 5 * zapHeat) *
-      (0.95 + 0.05 * Math.sin(time.value * 100));
+      (0.95 + 0.05 * Math.sin(time.value * 100)) *
+      this.mood.zapper;
     (this.glow.material as unknown as { uniforms: { uHot: { value: number } } }).uniforms.uHot.value =
       zapHeat;
     (this.motes.material as unknown as { uniforms: { uPx: { value: number } } }).uniforms.uPx.value =
       this.stage.renderer.domElement.height * 0.62;
     this.gamepad.follow();
+    this.stageProps(dt, g);
     this.dogTime.value = this.dog.time;
     this.dogSneeze.value = this.dog.sneeze;
     this.catBlink.value = this.cat.blink;

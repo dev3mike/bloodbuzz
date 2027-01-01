@@ -1,6 +1,6 @@
 # Bloodbuzz
 
-A first-person mosquito game for the browser, built with Three.js. Fly in through a torn window screen, bite a family of four, dodge their hands and escape with the blood.
+A first-person mosquito game for the browser, built with Three.js. Fly in through a torn window screen, bite a family of four, dodge their hands and escape with the blood. Eleven levels run from evening to morning.
 
 Inspired by [this reel](https://www.instagram.com/reel/Dhl1mlHtbPC/).
 
@@ -24,7 +24,23 @@ npm run dev
 
 Skimming surfaces, buzzing past ears, sipping on the beat and last-moment dodges build a chain that multiplies the points.
 
-Collect 4 mg of blood to be able to leave through the window. You have three lives.
+## Levels
+
+| Chapter | Level | What is new |
+|---|---|---|
+| Evening | First Night | The basics: drink, then leave through the window |
+| | Family Dinner | Taste all four people |
+| | Bug Spray | A sprayer that beeps before it puffs |
+| Night | Lights Out | Sleepers, who turn the lamps on if they wake |
+| | Still Water | Lay eggs in three glasses of water |
+| | The Cat's Hour | A cat that creeps closer when you look away |
+| Morning | Before Breakfast | 75 seconds until the window shuts |
+| | Fresh Air | A fan that carries you and hides your sound |
+| | Picky Eater | Bites to order |
+| The end | Last Night of Summer | Everything at once, with two lives |
+| | All Night Long | Endless, and harder every hour |
+
+Each level has three stars. Winning one opens the next two. Progress is kept in the browser. Levels are defined in `src/sim/levels.ts`.
 
 `npm run build` writes a static site to `dist/`.
 
@@ -34,11 +50,12 @@ Collect 4 mg of blood to be able to leave through the window. You have three liv
 npm run check
 ```
 
-This runs the type check and unit tests. Two more scripts run the game in Chromium. They need `npm run dev -- --port 5387` in another terminal, and either `npx playwright install chromium` or a `BROWSER` variable with the path to Chromium.
+This runs the type check and unit tests. Three more scripts run the game in Chromium. They need `npm run dev -- --port 5387` in another terminal, and either `npx playwright install chromium` or a `BROWSER` variable with the path to Chromium.
 
 ```bash
 node tools/shot.mjs /tmp/out tools/pilot.js    # plays a full game
 node tools/shot.mjs /tmp/out tools/strikes.js  # checks that every slap lands
+node tools/shot.mjs /tmp/out tools/levels.js   # plays every level
 ```
 
 ## Structure

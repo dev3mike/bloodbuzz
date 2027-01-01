@@ -3,11 +3,17 @@ import {
   BITE,
   COURSE,
   FLIGHT,
+  ENDLESS,
+  FAN,
   HOSTS,
-  LEVELS,
-  LIVES,
   LOCK,
+  NEST,
+  PROWL,
+  SLEEP,
+  SPRAY,
+  STAGES,
   STRIKE,
+  TASTE,
   THRILL,
   ZAPPER,
   ZONES,
@@ -15,8 +21,10 @@ import {
 } from './tuning';
 import { Flight } from './flight';
 import { HostMind, warningTime } from './host';
+import { Fan, Sprayer } from './hazards';
+import { LEVELS, type Level, type Light, type Rules } from './levels';
 import { Rng, clamp, ease, lerp, smoothstep } from './math';
-import type { HostId, Input, SimEvent, SkinHit, StrikePose, World, Zone } from './types';
+import type { Cause, HostId, Input, Place, SimEvent, SkinHit, StrikePose, World, Zone } from './types';
 
 export type Phase = 'entering' | 'flying' | 'landing' | 'feeding' | 'down' | 'won' | 'lost';
 
@@ -43,6 +51,8 @@ interface Bite {
   beat: number;
   streak: number;
   pierced: boolean;
+  /** Filled an order. */
+  served: boolean;
   /** Steering was released since landing, so steering again takes off. */
   rested: boolean;
 }
@@ -73,8 +83,8 @@ export class Game {
   time = 0;
   blood = 0;
   best = 0;
-  lives = LIVES;
-  level = 0;
+  lives: number;
+  stage = 0;
   bites = 0;
   wings = 0;
   rhythm = 0;
@@ -85,6 +95,28 @@ export class Game {
   /** Seconds until the chain ends. */
   chainLeft = 0;
   strikes = 0;
+  /** Hours survived in an endless night. */
+  hour = 0;
+  rules: Rules;
+  readonly sprayer: Sprayer;
+  readonly fan: Fan;
+  /** Poison breathed, 0 to 1. */
+  fumes = 0;
+  breathed = false;
+  /** Strength of the wind here, 0 to 1. */
+  wind = 0;
+  rides = 0;
+  /** Seconds the lamps stay on after somebody woke. */
+  lit = 0;
+  woken = 0;
+  /** Times the cat struck. */
+  pawed = 0;
+  /** Orders filled. */
+  served = 0;
+  readonly tasted = new Map<HostId, number>();
+  readonly laid = new Set<number>();
+  /** Progress of the current clutch, 0 to 1. */
+  brood = 0;
   readonly victims = new Set<HostId>();
   readonly zonesBitten = new Set<Zone>();
   target: SkinHit | null = null;
@@ -102,6 +134,12 @@ export class Game {
   private ready = true;
   private nagWait = 0;
   private scanWait = 0;
+  private ride = 0;
+  private rideWait = 0;
+  private prowlWait = 0;
+  /** Where the cat sits. */
+  private perch = 0;
+  private couldLeave = false;
   private skimmed = 0;
   private skims = 0;
   private readonly earWait = new Map<HostId, number>();
@@ -114,9 +152,17 @@ export class Game {
   constructor(
     readonly world: World,
     seed = 1,
+    readonly level: Level = LEVELS[0],
   ) {
     this.rng = new Rng(seed);
+    this.lives = level.lives;
+    if (level.goal.kind === 'last') this.blood = ENDLESS.start;
     this.minds = world.hosts.map(h => new HostMind(h));
+    this.sprayer = new Sprayer(world, this.rng);
+    this.fan = new Fan(world);
+    this.mind('cat')?.body.moveTo?.(world.perches[0]);
+    this.rules = level.rules;
+    this.setRules(level.hours?.[0] ?? level.rules);
     this.flight.place(tmp.copy(world.entry), world.entryYaw);
   }
 
@@ -127,7 +173,34 @@ export class Game {
     return clamp(this.blood / BITE.capacity, 0, 1);
   }
   get canLeave() {
-    return this.blood >= BITE.need;
+    return this.goalMet && this.blood >= this.level.need;
+  }
+  /** Everything is done except carrying enough blood. */
+  get goalMet() {
+    const goal = this.level.goal;
+    switch (goal.kind) {
+      case 'taste':
+        return goal.hosts.every(h => (this.tasted.get(h) ?? 0) >= TASTE);
+      case 'menu':
+        return this.served >= goal.orders.length;
+      case 'nest':
+        return this.laid.size >= goal.clutches;
+      case 'last':
+        return false;
+      default:
+        return true;
+    }
+  }
+  /** What the menu asks for now. */
+  get order() {
+    const goal = this.level.goal;
+    return goal.kind === 'menu' ? (goal.orders[this.served] ?? null) : null;
+  }
+  get timeLeft() {
+    return this.level.time ? Math.max(0, this.level.time - this.time) : Infinity;
+  }
+  get light(): Light {
+    return this.rules.asleep && this.lit > 0 ? 'evening' : this.rules.light;
   }
   get over() {
     return this.phase === 'won' || this.phase === 'lost';
@@ -147,7 +220,12 @@ export class Game {
         this.rhythm * 25 +
         this.victims.size * 100 +
         this.zonesBitten.size * 40 +
-        (this.phase === 'won' ? this.lives * 200 : 0),
+        this.served * 200 +
+        this.laid.size * 300 +
+        this.hour * 500 +
+        (this.phase === 'won'
+          ? this.lives * 200 + (this.level.time ? Math.round(this.timeLeft) * 20 : 0)
+          : 0),
     );
   }
 
@@ -182,10 +260,124 @@ export class Game {
         if (this.phaseTime > DOWN_TIME) this.respawn();
         break;
     }
+    if (!this.over) this.surroundings(dt);
     this.updateMinds(dt);
     this.updateStrike(dt);
     for (const m of this.minds) m.body.update(dt, m.pose);
     this.judgeStrike();
+    const leave = this.canLeave;
+    if (leave && !this.couldLeave) this.events.push({ type: 'enough' });
+    this.couldLeave = leave;
+  }
+
+  // The room
+
+  private setRules(r: Rules) {
+    this.rules = r;
+    this.fan.on = !!r.fan;
+    this.lit = 0;
+    this.prowlWait = r.prowl ?? 0;
+    for (const m of this.people)
+      if (r.asleep) m.sleep();
+      else if (m.asleep) m.wake(false);
+  }
+  private get people() {
+    return this.minds.filter(m => m.id !== 'dog' && m.id !== 'cat');
+  }
+  private get senses() {
+    return (this.rules.senses ?? 1) * (1 + ENDLESS.harder * this.hour);
+  }
+
+  private surroundings(dt: number) {
+    const p = this.flight.pos,
+      here = this.phase === 'flying' || this.phase === 'feeding' || this.phase === 'landing';
+    this.clockwork(dt);
+    if (this.over) return;
+    this.fan.step(dt);
+    this.sprayer.step(dt, this.phase === 'entering' ? 0 : (this.rules.spray ?? 0), p, this.events);
+    const thick = here && this.safe === 0 ? this.sprayer.at(p) : 0;
+    if (thick > 0.2) {
+      this.breathed = true;
+      this.fumes += (dt / SPRAY.kill) * thick;
+      if (this.fumes >= 1) return this.die('spray');
+    } else this.fumes = Math.max(0, this.fumes - dt / SPRAY.recover);
+    if (this.rules.asleep) this.tuckIn(dt);
+    if (this.rules.prowl) this.prowl(dt, this.rules.prowl);
+  }
+
+  /** Deadlines, hours and hunger. */
+  private clockwork(dt: number) {
+    const left = this.timeLeft;
+    for (const mark of [30, 10])
+      if (left <= mark && left + dt > mark) this.events.push({ type: 'hurry', left: mark });
+    if (left === 0) return this.die('late');
+    if (!this.level.hours || this.phase === 'entering') return;
+    this.blood = Math.max(0, this.blood - ENDLESS.hunger * (1 + ENDLESS.hungrier * this.hour) * dt);
+    this.updateStage();
+    if (this.blood === 0) return this.die('hunger');
+    const hour = Math.floor(this.time / ENDLESS.hour);
+    if (hour > this.hour && !this.strike) {
+      this.hour = hour;
+      this.setRules(this.level.hours[hour % this.level.hours.length]);
+      this.events.push({ type: 'hour', hour });
+    }
+  }
+
+  // Sleepers
+
+  private rouse(by: HostMind) {
+    this.woken++;
+    this.lit = SLEEP.lit;
+    for (const m of this.people) {
+      m.wake(m === by);
+      if (m !== by) m.suspicion = 0.3;
+    }
+    this.events.push({ type: 'woke', host: by.id });
+  }
+  /** Lamps go off again once everybody has calmed down. */
+  private tuckIn(dt: number) {
+    for (const m of this.people) if (m.stirs()) this.events.push({ type: 'stir', host: m.id });
+    if (this.lit === 0) return;
+    const calm = !this.strike && this.people.every(m => m.mood === 'relaxed' || m.mood === 'settling');
+    this.lit = calm ? Math.max(0, this.lit - dt) : Math.max(this.lit, 3);
+    if (this.lit > 0) return;
+    for (const m of this.people) m.sleep();
+    this.events.push({ type: 'dozed' });
+  }
+
+  // The cat
+
+  private inSight(p: Vector3) {
+    this.flight.forward(dir);
+    return tmp.copy(p).sub(this.flight.pos).normalize().dot(dir) > PROWL.view;
+  }
+  private prowl(dt: number, every: number) {
+    const cat = this.mind('cat');
+    this.prowlWait -= dt;
+    if (cat.busy || this.phase === 'entering' || this.phase === 'down') return;
+    const p = this.flight.pos,
+      at = cat.body.head(new Vector3()),
+      feeding = this.phase === 'feeding';
+    if (feeding && cat.body.canReach(p)) {
+      if (this.inSight(at)) this.prowlWait = Math.max(this.prowlWait, PROWL.pounce);
+      else if (this.prowlWait <= 0 && !this.strike) {
+        this.prowlWait = every;
+        this.startStrike(cat, null, this.bite!.hit.point, this.bite!.hit.normal, 1);
+      }
+      return;
+    }
+    if (this.prowlWait > 0 || this.inSight(at)) return;
+    const gap = (x: Place) => x.pos.distanceTo(p),
+      here = gap(this.world.perches[this.perch]),
+      next = this.world.perches
+        .filter(x => gap(x) < here && gap(x) > PROWL.nearest && !this.inSight(x.pos))
+        .sort((x, y) => gap(x) - gap(y))[0];
+    if (!next) return;
+    this.perch = this.world.perches.indexOf(next);
+    cat.body.moveTo?.({ pos: next.pos, turn: Math.atan2(p.x - next.pos.x, p.z - next.pos.z) });
+    const near = feeding && cat.body.canReach(p);
+    this.prowlWait = near ? PROWL.pounce : every;
+    this.events.push({ type: 'prowl', point: next.pos.clone(), near });
   }
 
   private go(phase: Phase) {
@@ -222,25 +414,28 @@ export class Game {
       if (f.intent(input, dir).lengthSq() < 0.01) f.forward(dir);
       if (f.dash(dir)) this.onDash();
     }
-    this.zapForce();
+    this.forces();
     const held = input.drink && this.ready;
     if (held && !this.course) {
       f.forward(dir);
       if (this.target) this.setCourse(this.target.point, this.target);
       else if (drinkPressed && this.exitAhead(dir)) this.setCourse(this.exitPoint(way), null);
+      else if (drinkPressed) this.toPool(dir);
     }
     const along = this.course ? this.follow(dt, this.course) : null;
     if (this.phase !== 'flying') return;
     const steer = held && !along && input.moveZ === 0 ? { ...input, moveZ: 1 } : input;
-    const bump = f.move(dt, steer, this.world, this.load, pull, along);
+    const bump = f.move(dt, steer, this.world, this.load + this.fumes, pull, along);
     if (bump > 0.5) this.events.push({ type: 'bump', speed: bump });
     f.clearance = this.clearanceAt(f.pos);
 
     if (f.pos.distanceTo(this.world.zapper) < ZAPPER.kill) return this.die('zap');
+    if (this.fan.on && f.pos.distanceTo(this.world.fan.pos) < FAN.kill) return this.die('fan');
     this.checkExit();
     if (this.phase !== 'flying') return;
 
     this.dare(dt, bump > 0.5);
+    this.nest(dt);
     this.updateTarget();
   }
 
@@ -266,6 +461,15 @@ export class Game {
       this.skims++;
       this.thrill('skim');
     }
+    this.rideWait = Math.max(0, this.rideWait - dt);
+    const along = this.wind > THRILL.rideWind && f.vel.dot(this.fan.dir) > THRILL.rideSpeed;
+    this.ride = along && this.rideWait === 0 ? this.ride + dt : 0;
+    if (this.ride > THRILL.rideTime) {
+      this.ride = 0;
+      this.rideWait = THRILL.rideWait;
+      this.rides++;
+      this.thrill('ride');
+    }
     for (const m of this.minds) {
       const wait = Math.max(0, (this.earWait.get(m.id) ?? 0) - dt);
       this.earWait.set(m.id, wait);
@@ -273,6 +477,49 @@ export class Game {
       this.earWait.set(m.id, THRILL.earWait);
       this.thrill('ear');
     }
+  }
+
+  // Eggs
+
+  /** Heads for water close to a line of sight. */
+  private toPool(to: Vector3) {
+    if (this.level.goal.kind !== 'nest') return false;
+    const from = this.flight.pos,
+      at = this.world.pools.find((p, i) => {
+        if (this.laid.has(i)) return false;
+        const far = way.copy(p).sub(from).length();
+        return (
+          way.divideScalar(far).angleTo(to) < Math.max(NEST.aim, 0.1 / far) &&
+          this.world.trace(from, way, far) > far - 0.05
+        );
+      });
+    if (at) this.setCourse(at, null);
+    return !!at;
+  }
+  private nest(dt: number) {
+    const goal = this.level.goal;
+    if (goal.kind !== 'nest') return;
+    const at = this.world.pools.findIndex(
+      (p, i) => !this.laid.has(i) && p.distanceTo(this.flight.pos) < NEST.reach,
+    );
+    if (at < 0) {
+      this.brood = Math.max(0, this.brood - dt * 2);
+      return;
+    }
+    if (this.blood < goal.cost) {
+      if (this.nagWait === 0) {
+        this.nagWait = 4;
+        this.events.push({ type: 'dry', need: goal.cost - this.blood });
+      }
+      return;
+    }
+    this.brood += dt / NEST.time;
+    if (this.brood < 1) return;
+    this.brood = 0;
+    this.blood -= goal.cost;
+    this.updateStage();
+    this.laid.add(at);
+    this.events.push({ type: 'laid', pool: at, left: goal.clutches - this.laid.size });
   }
 
   // Aiming
@@ -337,6 +584,7 @@ export class Game {
     if (this.exitAhead(to)) return this.setCourse(this.exitPoint(way), null);
     const hit = this.seek(to, LOCK.tapSpread);
     if (hit) return this.setCourse(hit.point, hit);
+    if (this.toPool(to)) return;
     const free = this.world.trace(from, to, COURSE.range) - COURSE.stopShort;
     if (free > 0.05) this.setCourse(way.copy(from).addScaledVector(to, free), null);
   }
@@ -400,11 +648,15 @@ export class Game {
     return c;
   }
 
-  private zapForce() {
+  /** Pull of the zapper and push of the wind. */
+  private forces() {
     pull.copy(this.world.zapper).sub(this.flight.pos);
     const d = pull.length();
-    this.zapPull = d < ZAPPER.pullRange ? (1 - d / ZAPPER.pullRange) ** 2 : 0;
+    const range = ZAPPER.pullRange * (this.rules.zapper ?? 1);
+    this.zapPull = d < range ? (1 - d / range) ** 2 : 0;
     pull.multiplyScalar(d > 0 ? (ZAPPER.pull * this.zapPull * 4) / d : 0);
+    this.wind = this.fan.at(this.flight.pos);
+    pull.addScaledVector(this.fan.dir, FAN.push * this.wind);
   }
 
   private checkExit() {
@@ -423,7 +675,7 @@ export class Game {
     f.dashLeft = 0;
     if (this.nagWait === 0) {
       this.nagWait = 4;
-      this.events.push({ type: 'notyet', need: BITE.need - this.blood });
+      this.events.push({ type: 'notyet', need: Math.max(0, this.level.need - this.blood) });
     }
   }
 
@@ -441,6 +693,7 @@ export class Game {
       beat: 0,
       streak: 0,
       pierced: false,
+      served: false,
       rested: false,
     };
     this.landFrom.copy(f.pos);
@@ -518,18 +771,46 @@ export class Game {
       const gain = Math.min(BITE.rate * zone.rate * dt, BITE.capacity - this.blood);
       this.gain(gain);
       b.gained += gain;
+      this.taste(b, gain);
     }
 
     // The first bite is safe for a while, so the player can learn.
-    const lesson = this.bites === 0 && b.time < BITE.firstBiteSafe;
+    const lesson = this.level.lesson && this.bites === 0 && b.time < BITE.firstBiteSafe;
     if (!this.strike && this.safe === 0) {
       const greedy = 1 + this.load * 0.5 + b.mind.bites * 0.12;
       b.mind.suspicion = clamp(
-        b.mind.suspicion + HOSTS[b.mind.id].feel * zone.notice * greedy * dt,
+        b.mind.suspicion +
+          HOSTS[b.mind.id].feel * (b.mind.asleep ? SLEEP.feel : 1) * this.senses * zone.notice * greedy * dt,
         0,
         lesson ? 0.92 : 1,
       );
       if (b.mind.suspicion >= 1) this.provoke(b);
+    }
+  }
+
+  /** Counts what was drunk from whom, and ticks off the goal. */
+  private taste(b: Bite, mg: number) {
+    const goal = this.level.goal,
+      id = b.mind.id,
+      before = this.tasted.get(id) ?? 0;
+    this.tasted.set(id, before + mg);
+    if (goal.kind === 'taste' && goal.hosts.includes(id) && before < TASTE && before + mg >= TASTE)
+      this.events.push({
+        type: 'tasted',
+        host: id,
+        left: goal.hosts.filter(h => (this.tasted.get(h) ?? 0) < TASTE).length,
+      });
+    const order = this.order;
+    if (
+      goal.kind === 'menu' &&
+      order?.host === id &&
+      order.zones.includes(b.hit.zone) &&
+      !b.served &&
+      b.gained >= TASTE
+    ) {
+      b.served = true;
+      this.served++;
+      this.events.push({ type: 'served', left: goal.orders.length - this.served });
     }
   }
 
@@ -555,16 +836,14 @@ export class Game {
   }
 
   private gain(mg: number) {
-    const could = this.canLeave;
     this.blood += mg;
     this.best = Math.max(this.best, this.blood);
-    let level = 0;
-    LEVELS.forEach((l, i) => {
-      if (this.blood >= l.at) level = i;
-    });
-    if (level > this.level) this.events.push({ type: 'level', level });
-    this.level = level;
-    if (!could && this.canLeave) this.events.push({ type: 'enough' });
+    const before = this.stage;
+    this.updateStage();
+    if (this.stage > before) this.events.push({ type: 'stage', stage: this.stage });
+  }
+  private updateStage() {
+    this.stage = STAGES.reduce((last, s, i) => (this.blood >= s.at ? i : last), 0);
   }
 
   private leave(input: Input, dashing: boolean) {
@@ -615,13 +894,14 @@ export class Game {
 
   private updateMinds(dt: number) {
     const f = this.flight,
-      loud = 1 + this.load * 0.8;
+      loud = (1 + this.load * 0.8) * (1 - FAN.hush * this.wind) * this.senses;
     const moving = clamp(f.vel.length() / FLIGHT.speed, 0, 1);
     const audible = this.phase === 'flying' && this.safe === 0;
     for (const m of this.minds) {
       const bitten = this.bite?.mind === m && this.phase === 'feeding';
       if (!bitten)
         m.listen(dt, audible ? m.body.distance(f.pos, HOSTS[m.id].hearRange) : Infinity, moving, loud);
+      if (m.asleep && m.suspicion >= 1) this.rouse(m);
       const mood = m.think(dt, f.pos);
       if (mood) {
         this.events.push({ type: 'mood', host: m.id, mood });
@@ -636,6 +916,7 @@ export class Game {
 
   private provoke(b: Bite) {
     const at = b.hit.point;
+    if (b.mind.asleep) return this.rouse(b.mind);
     if (b.mind.id === 'dog') {
       this.events.push({ type: 'sneeze' });
       for (const o of this.minds) if (o !== b.mind) o.alarm(0.4);
@@ -682,6 +963,7 @@ export class Game {
       white: STRIKE.white,
     };
     this.strikes++;
+    if (striker.id === 'cat') this.pawed++;
     striker.beginStrike();
     striker.pose.strike = pose;
     this.strike = { striker, victim, pose, whiteSent: false, landed: false, dodged: false };
@@ -732,17 +1014,15 @@ export class Game {
 
   // Losing and returning
 
-  private die(cause: 'swat' | 'zap' | 'cat') {
-    this.lives--;
+  private die(cause: Cause) {
+    this.lives = cause === 'late' || cause === 'hunger' ? 0 : this.lives - 1;
     this.chain = this.chainLeft = 0;
     this.course = null;
     this.bite = null;
     this.target = null;
-    this.zapPull = 0;
+    this.zapPull = this.wind = this.fumes = this.brood = 0;
     this.blood *= 0.75;
-    LEVELS.forEach((l, i) => {
-      if (this.blood >= l.at) this.level = i;
-    });
+    this.updateStage();
     this.events.push({ type: 'died', cause, lives: this.lives });
     if (this.lives > 0) this.go('down');
     else {

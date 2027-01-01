@@ -1,7 +1,7 @@
 import { BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Quaternion, Ray, Vector3 } from 'three';
 import { MeshBVH, type HitPointInfo } from 'three-mesh-bvh';
 import { clamp, ease, lerp, smoothstep } from '../sim/math';
-import type { Anchor, HostBody, HostPose, SkinHit, Zone } from '../sim/types';
+import type { Anchor, HostBody, HostPose, Place, SkinHit, Zone } from '../sim/types';
 import { SkinnedBody } from './human';
 import { reach, turnWorld, worldPos } from './rig';
 
@@ -23,16 +23,26 @@ export class Cat extends SkinnedBody {
   private tailTime = 0;
   private flick = 0;
   private readonly aimAt = new Vector3();
-  private readonly facing: Vector3;
-  private readonly right: Vector3;
+  private readonly facing = new Vector3();
+  private readonly right = new Vector3();
   /** Eyelids: 0 open, 1 shut. Read by the eye material. */
   blink = 0;
   private blinkIn = 3;
 
   constructor(root: Group) {
     super('cat', root, ['fur']);
-    this.facing = new Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(q));
-    this.right = new Vector3().crossVectors(this.facing, UP).negate();
+    this.turned();
+  }
+  private turned() {
+    this.facing.set(0, 0, 1).applyQuaternion(this.root.getWorldQuaternion(q));
+    this.right.crossVectors(this.facing, UP).negate();
+  }
+  moveTo(p: Place) {
+    this.root.position.copy(p.pos);
+    this.root.rotation.y = p.turn;
+    this.root.updateMatrixWorld(true);
+    this.turned();
+    this.surface.refit();
   }
   /** Strikes in front, within a short lunge, never behind. */
   canReach(p: Vector3) {

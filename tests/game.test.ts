@@ -2,11 +2,13 @@ import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Game } from '../src/sim/game';
 import { warningTime } from '../src/sim/host';
-import { BITE, FLIGHT, LIVES, STRIKE } from '../src/sim/tuning';
+import { LEVELS } from '../src/sim/levels';
+import { BITE, FLIGHT, STRIKE } from '../src/sim/tuning';
 import { idleInput, type Input, type SimEvent } from '../src/sim/types';
 import { BallHost, BoxWorld } from './fakes';
 
-const DT = 1 / 60;
+const DT = 1 / 60,
+  LIVES = LEVELS[0].lives;
 const setup = (...hosts: BallHost[]) => {
   const world = new BoxWorld(hosts),
     game = new Game(world, 7),
@@ -225,7 +227,7 @@ describe('flying to a spot', () => {
   });
   it('leaves through the window after a tap on it', () => {
     const s = ready(teen());
-    s.game.blood = BITE.need;
+    s.game.blood = LEVELS[0].need;
     s.game.flight.place(new Vector3(1, 1.2, 0), 0);
     s.run(DT, { tap: at(s, s.world.exit) });
     s.run(4);
@@ -324,7 +326,7 @@ describe('ending', () => {
   });
   it('wins with enough blood', () => {
     const s = ready(teen());
-    s.game.blood = BITE.need;
+    s.game.blood = LEVELS[0].need;
     toExit(s);
     expect(s.game.phase).toBe('won');
   });

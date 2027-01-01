@@ -6,6 +6,7 @@ import {
   Scene,
   ShaderMaterial,
   Vector2,
+  Vector3,
   WebGLRenderTarget,
   WebGLRenderer,
 } from 'three';
@@ -38,7 +39,17 @@ export class Stage {
   quality = QUALITIES[2];
   private readonly size = new Vector2(1, 1);
   /** Strength of each post effect, 0 at rest. */
-  readonly look = { dash: 0, danger: 0, fade: 1, blood: 0, hurt: 0, zap: 0, exposure: 1.3 };
+  readonly look = {
+    dash: 0,
+    danger: 0,
+    fade: 1,
+    blood: 0,
+    hurt: 0,
+    zap: 0,
+    fumes: 0,
+    exposure: 1.3,
+    tint: new Vector3(0.94, 1.01, 1.08),
+  };
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({
@@ -70,13 +81,16 @@ export class Stage {
         uBlood: { value: 0 },
         uHurt: { value: 0 },
         uZap: { value: 0 },
+        uFumes: { value: 0 },
+        uTint: { value: this.look.tint },
         toneMappingExposure: { value: 1 },
       },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 ); }',
       fragmentShader: `
         varying vec2 vUv;
         uniform sampler2D tImage;
-        uniform float uTime, uAspect, uDash, uDanger, uFade, uBlood, uHurt, uZap;
+        uniform float uTime, uAspect, uDash, uDanger, uFade, uBlood, uHurt, uZap, uFumes;
+        uniform vec3 uTint;
         #include <common>
         #include <tonemapping_pars_fragment>
         float rnd( vec2 p ){ return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ); }
@@ -98,9 +112,12 @@ export class Stage {
           }
           col *= 1.0 - 0.55 * smoothstep( 0.10, 0.95, r2 );
           col = mix( col, col * vec3( 1.25, 0.62, 0.60 ), uBlood * 0.5 );
+          if ( uFumes > 0.0 ) {
+            float milk = uFumes * ( 0.25 + 1.1 * smoothstep( 0.0, 0.5, r2 ) );
+            col = mix( col, vec3( dot( col, vec3( 0.3, 0.6, 0.1 ) ) ) * vec3( 0.95, 1.1, 0.8 ) + 0.05, min( 0.85, milk ) );
+          }
+          col *= uTint;
           col += uZap * vec3( 0.10, 0.04, 0.30 ) * ( 0.4 + r2 ) * ( 0.7 + 0.3 * n );
-          col *= vec3( 0.94, 1.01, 1.08 );
-          /* white balance for the warm lamps */
           col = AgXToneMapping( col );
           float l = dot( col, vec3( 0.2126, 0.7152, 0.0722 ) );
           col = max( vec3( 0.0 ), mix( vec3( l ), col, 1.07 ) ); col = pow( col, vec3( 1.18 ) ) * 1.10;
@@ -176,6 +193,7 @@ export class Stage {
     u.uBlood.value = l.blood;
     u.uHurt.value = l.hurt;
     u.uZap.value = l.zap;
+    u.uFumes.value = l.fumes;
     u.toneMappingExposure.value = l.exposure;
     r.setRenderTarget(null);
     this.quad.render(r);

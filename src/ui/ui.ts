@@ -1,4 +1,6 @@
-import { BITE, HOSTS, LEVELS, LOCK, THRILL, ZONES } from '../sim/tuning';
+import type { Progress } from '../progress';
+import { LEVELS, starsOf, type Level } from '../sim/levels';
+import { BITE, HOSTS, LOCK, STAGES, TASTE, THRILL, ZONES } from '../sim/tuning';
 import { clamp } from '../sim/math';
 import type { Game } from '../sim/game';
 import type { Device, Settings } from '../input/input';
@@ -57,12 +59,35 @@ export interface Marker {
   far: string;
 }
 export interface Handlers {
-  play(): void;
+  play(level: Level): void;
+  /** Shows the room as it is in a level. */
+  preview(level: Level): void;
   resume(): void;
   restart(): void;
   quit(): void;
   pause(): void;
   settings(): void;
+}
+
+const starRow = (stars: boolean[]) =>
+  `<span class="stars" aria-label="${stars.filter(Boolean).length} of 3 stars">${stars.map(s => `<i class="${s ? 'won' : ''}"></i>`).join('')}</span>`;
+const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+/** The goal of a level in a few words, as it stands now. */
+function goalLine(g: Game) {
+  const { goal } = g.level;
+  let line = '';
+  if (goal.kind === 'taste')
+    line = goal.hosts
+      .map(h => `<span class="${(g.tasted.get(h) ?? 0) >= TASTE ? 'done' : ''}">${HOSTS[h].name}</span>`)
+      .join('');
+  else if (goal.kind === 'menu')
+    line = `<span>${g.order ? `${g.order.text}, ${g.served + 1} of ${goal.orders.length}` : 'All served'}</span>`;
+  else if (goal.kind === 'nest') line = `<span>Eggs ${g.laid.size} of ${goal.clutches}</span>`;
+  else if (goal.kind === 'last') line = `<span>Hour ${g.hour + 1}</span>`;
+  if (g.level.time)
+    line += `<span class="time ${g.timeLeft < 15 ? 'late' : ''}">${clock(Math.ceil(g.timeLeft))}</span>`;
+  return line;
 }
 
 /** HUD and menus, in plain HTML. */
@@ -81,7 +106,10 @@ export class UI {
   private readonly tag = el('div', 'tag');
   private readonly fill: HTMLElement;
   private readonly mg: HTMLElement;
-  private readonly level: HTMLElement;
+  private readonly stage: HTMLElement;
+  private readonly goal: HTMLElement;
+  private readonly need: HTMLElement;
+  private goalText = '';
   private readonly lives: HTMLElement;
   private readonly ear: HTMLElement;
   private readonly chain: HTMLElement;
@@ -97,24 +125,26 @@ export class UI {
 
   constructor(
     private readonly settings: Settings,
+    private readonly progress: Progress,
     private readonly on: Handlers,
     public device: Device,
   ) {
     this.hud.innerHTML = `<svg class="ring" viewBox="-100 -100 200 200"><circle class="aim" r="30"/><circle class="beat" r="30"/><circle class="dot" r="0.8"/><path class="arc"/></svg>
-      <div class="gauge"><div class="glass"><i class="fill"></i><b class="need"></b></div><div class="read"><span class="mg">0.0</span><small>mg</small><div class="level"></div><div class="lives"></div></div></div><div class="ear"><i></i></div><div class="chain"><b></b><i></i></div><button class="pause" aria-label="Pause"></button>`;
+      <div class="gauge"><div class="glass"><i class="fill"></i><b class="need"></b></div><div class="read"><span class="mg">0.0</span><small>mg</small><div class="stage"></div><div class="lives"></div><div class="goal"></div></div></div><div class="ear"><i></i></div><div class="chain"><b></b><i></i></div><button class="pause" aria-label="Pause"></button>`;
     const q = <T extends Element>(s: string) => this.hud.querySelector<T>(s)!;
     this.arc = q('.arc');
     this.beat = q('.beat');
     this.dashes = q('.aim');
     this.fill = q('.fill');
     this.mg = q('.mg');
-    this.level = q('.level');
+    this.stage = q('.stage');
+    this.goal = q('.goal');
+    this.need = q('.need');
     this.lives = q('.lives');
     this.ear = q('.ear');
     this.chain = q('.chain');
     this.ring = q('.ring');
     this.dot = q('.dot');
-    q<HTMLElement>('.need').style.bottom = `${(BITE.need / BITE.capacity) * 100}%`;
     q<HTMLElement>('.pause').onclick = () => on.pause();
     this.hud.append(this.mark, this.tag);
     this.loader = el(
@@ -126,7 +156,7 @@ export class UI {
     this.root.append(this.hud, this.floats, this.prompt, this.title, this.caption, this.menu, this.loader);
     this.show('loading');
   }
-  progress(v: number) {
+  loading(v: number) {
     this.loader.querySelector('i')!.style.transform = `scaleX(${v})`;
     if (v >= 1) this.loader.querySelector('p')!.textContent = 'Warming the lamps';
   }
@@ -159,17 +189,74 @@ export class UI {
     return `<dl class="keys">${rows.join('')}</dl>`;
   }
   private startMenu() {
-    const best = +(localStorage.getItem('bloodbuzz.best') ?? 0);
+    const p = this.progress,
+      next = p.next;
     this.page(
       '<h1>Bloodbuzz</h1><p class="lead">One warm living room. One very small thief.<br>Slip in, drink, and get out alive.</p>',
-      this.button('Fly in', () => this.on.play(), 'main'),
+      // Newcomers fly straight in. Everybody else sees what is next.
+      this.button(
+        p.started ? `Next: ${next.name}` : 'Fly in',
+        () => (p.started ? this.brief(next) : this.on.play(next)),
+        'main',
+      ),
       this.help(),
-      ...(best ? [`<p class="best">Best night: ${best.toLocaleString('en')}</p>`] : []),
       this.row(
+        [`Levels${p.total ? ` · ${p.total}/${LEVELS.length * 3} stars` : ''}`, () => this.levels()],
         ['Settings', () => this.options(() => this.startMenu())],
         ['Credits', () => this.credits(() => this.startMenu())],
       ),
     );
+  }
+  private levels() {
+    const list = el('div', 'levels');
+    let chapter = '';
+    for (const l of LEVELS) {
+      if (l.chapter !== chapter) list.append(el('h3', '', (chapter = l.chapter)));
+      const open = this.progress.open(l),
+        best = this.progress.best(l),
+        b = this.button(
+          `<b>${l.name}</b>${open ? starRow(this.progress.stars(l)) : ''}<small>${!open ? 'Locked' : best ? best.toLocaleString('en') : 'New'}</small>`,
+          () => this.brief(l, () => this.levels()),
+          'tile',
+        );
+      b.disabled = !open;
+      list.append(b);
+    }
+    this.page('<h2>Levels</h2>', list, this.row(['Back', () => this.home()]));
+    this.menu.firstElementChild!.classList.add('wide');
+    list.querySelectorAll<HTMLElement>('.tile:enabled').forEach(t => {
+      if (t.textContent!.startsWith(this.progress.next.name)) t.focus({ preventScroll: false });
+    });
+  }
+  private home() {
+    if (this.screen === 'start') this.startMenu();
+    else this.on.quit();
+  }
+  /** What a level is about, before it starts. */
+  brief(l: Level, back = () => this.home()) {
+    this.on.preview(l);
+    const won = this.progress.stars(l);
+    this.page(
+      `<p class="chapter">${l.chapter}</p><h2>${l.name}</h2><p class="lead">${l.brief}</p>${this.starList(l, won)}`,
+      this.button('Fly in', () => this.on.play(l), 'main'),
+      this.row(['Back', back]),
+    );
+  }
+  private starList(l: Level, won: boolean[], fresh: boolean[] = []) {
+    return `<ul class="goals">${l.stars
+      .map((s, i) => `<li class="${won[i] ? 'won' : ''} ${fresh[i] ? 'fresh' : ''}"><i></i>${s.text}</li>`)
+      .join('')}</ul>`;
+  }
+  /** Marks the start button while a level loads. */
+  wait(on: boolean) {
+    const b = this.menu.querySelector<HTMLButtonElement>('.main');
+    if (!b) return;
+    b.disabled = on;
+    if (on) b.textContent = 'One moment';
+  }
+  /** Offers another try after a failed download. */
+  retry() {
+    this.menu.querySelector('.main')!.textContent = 'Could not load. Try again';
   }
   private row(...items: [string, () => void][]) {
     const r = el('div', 'row');
@@ -267,19 +354,33 @@ export class UI {
   }
   results(g: Game, cause: string) {
     this.show('end');
-    const won = g.phase === 'won',
+    const { level } = g,
+      won = g.phase === 'won',
+      endless = level.goal.kind === 'last',
       score = g.score(),
-      best = +(localStorage.getItem('bloodbuzz.best') ?? 0),
-      record = score > best;
-    if (record) localStorage.setItem('bloodbuzz.best', String(score));
-    const names = [...g.victims].map(v => HOSTS[v].name).join(', ') || 'Nobody',
-      m = Math.floor(g.time / 60),
-      s = String(Math.floor(g.time % 60)).padStart(2, '0');
+      best = this.progress.best(level),
+      earned = starsOf(g),
+      { fresh, record } = this.progress.add(level, earned, score),
+      following = LEVELS[LEVELS.indexOf(level) + 1],
+      names = [...g.victims].map(v => HOSTS[v].name).join(', ') || 'Nobody',
+      onward = won && following;
+    const lead = won
+      ? `${level.goal.kind === 'nest' ? 'Eggs laid' : STAGES[g.stage].name}, with ${g.lives} ${g.lives === 1 ? 'life' : 'lives'} to spare.`
+      : endless
+        ? `You lasted ${clock(g.time)}, into hour ${g.hour + 1}.`
+        : 'The family sleeps well tonight.';
     this.page(
-      `<h2>${won ? 'Home, and full' : cause}</h2><p class="lead">${won ? `${LEVELS[g.level].name}, with ${g.lives} ${g.lives === 1 ? 'life' : 'lives'} to spare.` : 'The family sleeps well tonight.'}</p><div class="score"><span>${score.toLocaleString('en')}</span>${record ? '<small>New best</small>' : `<small>Best ${best.toLocaleString('en')}</small>`}</div>
-      <dl class="keys"><dt>${g.best.toFixed(1)} mg</dt><dd>Most blood carried</dd><dt>${g.wings}</dt><dd>Escapes by a wing</dd><dt>${g.rhythm}</dt><dd>Sips on the heartbeat</dd><dt>x${g.bestChain}</dt><dd>Longest chain</dd><dt>${g.zonesBitten.size}</dt><dd>Kinds of skin tasted</dd><dt>${m}:${s}</dt><dd>In the room</dd></dl><p class="best">Bitten: ${names}</p>`,
-      this.button('Fly again', () => this.on.restart(), 'main'),
-      this.row(['Leave', () => this.on.quit()]),
+      `<p class="chapter">${level.name}</p><h2>${won ? 'Home, and full' : cause}</h2><p class="lead">${lead}</p><div class="score"><span>${score.toLocaleString('en')}</span><small>${record ? 'New best' : `Best ${best.toLocaleString('en')}`}</small></div>
+      ${this.starList(level, earned, fresh)}`,
+      onward
+        ? this.button(`Next: ${following.name}`, () => this.brief(following), 'main')
+        : this.button('Fly again', () => this.on.restart(), 'main'),
+      this.row(
+        ...((onward ? [['Fly again', () => this.on.restart()]] : []) as [string, () => void][]),
+        ['Levels', () => this.levels()],
+        ['Leave', () => this.on.quit()],
+      ),
+      `<dl class="keys"><dt>${g.best.toFixed(1)} mg</dt><dd>Most blood carried</dd><dt>${g.wings}</dt><dd>Escapes by a wing</dd><dt>${g.rhythm}</dt><dd>Sips on the heartbeat</dd><dt>x${g.bestChain}</dt><dd>Longest chain</dd><dt>${clock(g.time)}</dt><dd>In the room</dd><dt>Bitten</dt><dd>${names}</dd></dl>`,
     );
   }
 
@@ -337,7 +438,12 @@ export class UI {
     if (this.titleLeft > 0 && (this.titleLeft -= dt) <= 0) this.title.classList.remove('on');
     this.fill.style.transform = `scaleY(${g.load.toFixed(4)})`;
     this.mg.textContent = g.blood.toFixed(1);
-    this.level.textContent = LEVELS[g.level].name;
+    this.stage.textContent = STAGES[g.stage].name;
+    const { need } = g.level;
+    this.need.style.display = need > 0 && need <= BITE.capacity ? '' : 'none';
+    this.need.style.bottom = `${(need / BITE.capacity) * 100}%`;
+    const goal = goalLine(g);
+    if (goal !== this.goalText) this.goal.innerHTML = this.goalText = goal;
     this.hud.classList.toggle('enough', g.canLeave);
     const n = g.lives;
     if (this.lives.childElementCount !== n) this.lives.innerHTML = '<i></i>'.repeat(n);

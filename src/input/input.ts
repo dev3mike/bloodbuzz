@@ -27,6 +27,8 @@ export class Controls {
   friction = 1;
   /** Pointer lock was refused. Look follows normal mouse movement until a click acquires it. */
   private unlocked = false;
+  /** A request for pointer lock is open. A second one would cancel it. */
+  private asking = false;
   private readonly keys = new Set<string>();
   private lookX = 0;
   private lookY = 0;
@@ -80,11 +82,13 @@ export class Controls {
   }
   /** Requests pointer lock. Browsers may refuse right after Escape, so the next click retries. */
   capture() {
-    if (this.device !== 'mouse') return;
+    if (this.device !== 'mouse' || this.asking || document.pointerLockElement) return;
+    this.asking = true;
+    void this.lock().finally(() => (this.asking = false));
+  }
+  private async lock() {
     try {
-      void Promise.resolve(this.canvas.requestPointerLock()).catch(() => {
-        this.unlocked = true;
-      });
+      await this.canvas.requestPointerLock();
     } catch {
       this.unlocked = true;
     }

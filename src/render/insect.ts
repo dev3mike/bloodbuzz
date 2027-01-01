@@ -174,6 +174,14 @@ export class InsectView {
     this.red.position.set(0, -0.012, -0.012);
     this.scene.add(this.big.mesh, this.fine.mesh, this.lamp, this.lamp.target, this.red);
   }
+  /** Light on the legs, from the main light of the room. */
+  light(color: number, power: number) {
+    this.lamp.color.set(color);
+    this.lamp.intensity = power;
+  }
+  get environment(): Texture | null {
+    return this.scene.environment;
+  }
   set environment(t: Texture) {
     this.scene.environment = t;
     this.scene.environmentIntensity = 1.4;

@@ -31,6 +31,33 @@
     "dad": ["I think I scared it off."],
     "teen": ["Finally."]
   },
+  "stir": {
+    "grandpa": ["Mmm. Not the biscuits."],
+    "teen": ["Mmm. One more level."],
+    "dad": ["Mmm. Five more minutes."],
+    "mom": ["Hmm. Is that the cat?"]
+  },
+  "woke": {
+    "grandpa": ["Who’s there? What time is it?"],
+    "teen": ["Something just bit me. Lights!"],
+    "dad": ["That’s it. Lights on."],
+    "mom": ["There’s a mosquito in here. Lights!"]
+  },
+  "spray": {
+    "grandpa": ["In my day, we used a newspaper."],
+    "teen": ["I can taste that stuff."],
+    "dad": ["That machine was worth every penny."],
+    "mom": ["It smells like a swimming pool in here."]
+  },
+  "hurry": {
+    "mom": ["I’m closing that window in a minute.", "Right, the window is going shut."]
+  },
+  "got": {
+    "grandpa": ["Ha! Still got it."],
+    "teen": ["Yes! Got it."],
+    "dad": ["Got it!"],
+    "mom": ["There! Got you."]
+  },
   "chat": [
     [
       ["mom", "Did anyone feed the cat?"],
@@ -53,6 +80,31 @@
     [
       ["dad", "Is anyone having that last slice?"],
       ["mom", "Yes. Me."]
+    ]
+  ],
+  "morning": [
+    [
+      ["dad", "Who drank all the coffee?"],
+      ["mom", "You did. Yesterday."]
+    ],
+    [
+      ["teen", "Why is everyone awake?"],
+      ["grandpa", "It’s ten o’clock."]
+    ],
+    [
+      ["mom", "Did you sleep well?"],
+      ["dad", "Something kept buzzing in my ear."]
+    ]
+  ],
+  "fan": [
+    [
+      ["mom", "Can you turn the fan down?"],
+      ["grandpa", "What?"],
+      ["mom", "The fan!"]
+    ],
+    [
+      ["teen", "My hair is in my mouth."],
+      ["dad", "At least it’s cool."]
     ]
   ]
 }

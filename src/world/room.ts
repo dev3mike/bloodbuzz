@@ -1,7 +1,7 @@
 import { BufferAttribute, BufferGeometry, Group, Mesh, Ray, Vector3 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshBVH, type HitPointInfo } from 'three-mesh-bvh';
-import type { HostBody, World } from '../sim/types';
+import type { HostBody, Place, World } from '../sim/types';
 import layout from './layout.json';
 
 export { layout };
@@ -12,6 +12,24 @@ export const HOLE = 0.2;
 const [W, H, D] = layout.size;
 /** Objects without collision. */
 const SOFT = new Set(['leaf', 'glow']);
+/** Height of the coffee table. */
+export const TABLE = 0.4175;
+/** Where glasses of water stand: coffee table, television bench and kitchen counter. */
+export const GLASSES = [
+  new Vector3(0.1, TABLE, 0.95),
+  new Vector3(1.36, 0.48, 2.63),
+  new Vector3(3.06, 0.915, -1.62),
+];
+/** Places for the cat: x, z and turn. The first is its own. */
+const PERCHES = [
+  [layout.places.cat.pos[0], layout.places.cat.pos[2], layout.places.cat.turn],
+  [0.04, -0.56, 0],
+  [0.92, -0.4, 0],
+  [1.8, -0.4, -0.3],
+  [-1.6, 0.18, -2.8],
+  [1.72, 0.55, -0.9],
+  [-2.35, 0.85, 1.1],
+];
 const away = new Vector3(),
   ray = new Ray();
 
@@ -22,6 +40,10 @@ export class RoomWorld implements World {
   readonly exitNormal = new Vector3(0, 0, 1);
   readonly exitRadius = HOLE + 0.03;
   readonly zapper = v3(layout.zapper);
+  readonly sprayer = new Vector3(1.16, TABLE + 0.2, 0.95);
+  readonly fan: Place = { pos: new Vector3(2.6, 1.15, 1.4), turn: -1.8 };
+  readonly pools = GLASSES.map(p => p.clone().add(new Vector3(0, 0.17, 0)));
+  readonly perches: Place[];
   readonly hosts: HostBody[] = [];
   private readonly bvh: MeshBVH;
   private readonly found: HitPointInfo = { point: new Vector3(), distance: 0, faceIndex: 0 };
@@ -45,6 +67,12 @@ export class RoomWorld implements World {
       parts.push(g);
     });
     this.bvh = new MeshBVH(mergeGeometries(parts), { targetLeafSize: 8 });
+    const down = new Vector3(0, -1, 0);
+    this.perches = PERCHES.map(([x, z, turn]) => {
+      const pos = new Vector3(x, 1.2, z);
+      pos.y -= this.trace(pos, down, 1.2);
+      return { pos, turn };
+    });
   }
 
   clearance(p: Vector3, limit: number) {
